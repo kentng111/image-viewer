@@ -1,0 +1,1139 @@
+"""メインウィンドウ。
+
+上部タブ: プレビュー(既定) / グループ / 編集。 画面下部: 同じフォルダの画像サムネイル(フォルダはタブで複数)。
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QFile, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QPainter, QCursor, QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QColorDialog, QFileDialog, QHBoxLayout,
+                               QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QPushButton, QSplitter, QSplitterHandle, QStackedWidget, QTabBar, QTableWidget,
+                               QTableWidgetItem, QToolBar, QToolButton, QVBoxLayout, QWidget)
+
+from .appsettings import app_settings
+from .dialogs import EditPanel, GroupFolderDialog, RenameDialog
+from .groupboard import GroupBoard
+from .groups import GroupStore
+from .icons import app_icon, refresh_themed, set_themed_icon, svg_icon, themed
+from .ops import get_date_taken, read_metadata
+from .panes import ElidedLabel, StripPane, ThumbPane, ThumbService
+from .qtutil import load_qimage
+from .rename import _sanitize, undo_renames
+from .settings_dialog import STYLES, SettingsDialog
+from .theme import Prefs, apply_theme, effective_mode, set_titlebar_dark
+from .viewer import ImageView
+
+TAB_PREVIEW, TAB_GROUP, TAB_EDIT = 0, 1, 2
+TABS = (("プレビュー", "image"), ("グループ", "layers"), ("編集", "edit"))
+
+SHORTCUTS = """\
+Ctrl+1 / Ctrl+2 / Ctrl+3   プレビュー / グループ / 編集 タブへ切り替え
+Ctrl+O           フォルダを開く(今のタブで)
+Ctrl+T           フォルダを新しいタブで開く
+F5               更新
+F2               一括リネーム
+Ctrl+E           編集タブへ
+Ctrl+B           下部の画像一覧を隠す/表示(境界のダブルクリックでも可)
+Ctrl+G           新規グループ
+Del              フォルダ一覧:ごみ箱へ移動 / グループ内:グループから外す(元ファイルは残る)
+Ctrl+P           PDF に書き出し
+Ctrl+Z           直前のリネームを元に戻す
+Ctrl+A           すべて選択
+← →              プレビュー:前の画像 / 次の画像
+Enter / ダブルクリック  拡大ビューア(←→前後 / ホイール拡大 / F 全画面)
+Ctrl+,           設定
+F1               このヘルプ
+
+グループタブ: 下のフォルダ一覧から画像をグループへドラッグ&ドロップ。
+空いている場所へドロップすると「新規グループ」を自動で作ります。
+ツールバーを右クリックすると、表示形式やカスタマイズを変更できます。"""
+
+class GripHandle(QSplitterHandle):
+    """つかめることが分かる、点のグリップ付きの分割ハンドル。ダブルクリックで下部の表示/非表示。"""
+
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self.setCursor(Qt.CursorShape.SplitVCursor if orientation == Qt.Orientation.Vertical
+                       else Qt.CursorShape.SplitHCursor)
+        self.setToolTip("ドラッグで高さを変更 / ダブルクリックで下の一覧を隠す・表示")
+        self._hover = False
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mouseDoubleClickEvent(self, e):
+        w = self.window()
+        if hasattr(w, "toggle_strip"):
+            w.toggle_strip()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = self.window()
+        tk = getattr(w, "tk", None) or {}
+        c = QColor(tk.get("accent" if self._hover else "muted", "#888"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        cx, cy = self.width() // 2, self.height() // 2
+        for dx in (-18, -9, 0, 9, 18):
+            p.drawEllipse(cx + dx - 2, cy - 2, 4, 4)
+
+
+class GripSplitter(QSplitter):
+    def createHandle(self):
+        return GripHandle(self.orientation(), self)
+
+
+class ModeRail(QWidget):
+    """左端の縦のモード切替。アイコンの下に必ず文字を表示する。"""
+    currentChanged = Signal(int)
+
+    def __init__(self, items):
+        super().__init__()
+        self.setObjectName("modeRail")
+        self.setFixedWidth(52)
+        self.items = items
+        self.btns: list[QToolButton] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 8)
+        lay.setSpacing(2)
+        for i, (text, _ic) in enumerate(items):
+            b = QToolButton()
+            b.setObjectName("modeBtn")
+            b.setText(text)
+            b.setCheckable(True)
+            b.setAutoExclusive(False)
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            b.setIconSize(QSize(24, 24))
+            b.setMinimumHeight(44)
+            b.setSizePolicy(b.sizePolicy().horizontalPolicy(), b.sizePolicy().verticalPolicy())
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(f"{text} (Ctrl+{i + 1})")
+            b.clicked.connect(lambda _c=False, i=i: self.setCurrentIndex(i))
+            lay.addWidget(b)
+            self.btns.append(b)
+        lay.addStretch(1)
+        self.bottom = lay
+        self._cur = 0
+        self.btns[0].setChecked(True)
+
+    def count(self):
+        return len(self.btns)
+
+    def currentIndex(self):
+        return self._cur
+
+    def tabText(self, i):
+        return self.items[i][0]
+
+    def setCurrentIndex(self, i: int):
+        for j, b in enumerate(self.btns):
+            b.setChecked(j == i)
+        if i != self._cur:
+            self._cur = i
+            self.currentChanged.emit(i)
+
+    def set_icons(self, color: str):
+        for b, (_t, ic) in zip(self.btns, self.items):
+            b.setIcon(svg_icon(ic, color, 48))
+
+
+OLD_TOOLBAR_IDS = {"new_folder_pane": "new_folder_tab"}
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, start_folder: Path | None = None):
+        super().__init__()
+        self.setWindowTitle("Image Viewer")
+        self.setWindowIcon(app_icon())
+        self.resize(1500, 920)
+        self.setAcceptDrops(True)
+        self.settings = app_settings()
+        self.prefs = Prefs.load(self.settings)
+        self.store = GroupStore()
+        self.thumbs = ThumbService(self)
+        self.undo_stack: list[list[tuple[Path, Path]]] = []
+        self.closed_groups: list[list[dict]] = []
+        self.board = None
+        self.active: ThumbPane | None = None
+        self._icon_widgets: list[tuple[QWidget, str]] = []
+        self._actions: dict[str, QAction] = {}
+
+        self.mode, self.tk = apply_theme(QApplication.instance(), self.prefs)
+        set_titlebar_dark(self, self.mode == "dark")
+        self._build_actions()
+        self.toolbar = QToolBar("main")
+        self.toolbar.setObjectName("toolbar")
+        self.toolbar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.toolbar.customContextMenuRequested.connect(self._toolbar_menu)
+        self.addToolBar(self.toolbar)
+        self._build_menu()
+        self.status_lbl = QLabel()
+        self.sel_lbl = QLabel()
+        self.sel_lbl.setObjectName("muted")
+        self.statusBar().addWidget(self.status_lbl, 1)
+        self.statusBar().addPermanentWidget(self.sel_lbl)
+
+        # ---- 中央: 左のモード切替 | (モード名 + ページ / 下部フォルダ帯)
+        self.tabbar = ModeRail(TABS)
+        self.tabbar.currentChanged.connect(self._tab_changed)
+        self.b_strip = QToolButton()
+        self.b_strip.setObjectName("railToggle")
+        self.b_strip.setCheckable(True)
+        self.b_strip.setChecked(True)
+        self.b_strip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        themed(self.b_strip, "chevron-down", "muted", 18)
+        self.b_strip.setToolTip("下部の画像一覧を隠す / 表示 (Ctrl+B)")
+        self.b_strip.clicked.connect(lambda: self.toggle_strip(self.b_strip.isChecked()))
+        self.tabbar.bottom.addWidget(self.b_strip)
+
+        self.mode_title = QLabel()
+        self.mode_title.setObjectName("modeTitle")
+        tabrow = QHBoxLayout()
+        tabrow.setContentsMargins(14, 8, 14, 4)
+        tabrow.setSpacing(10)
+        tabrow.addWidget(self.mode_title)
+        tabrow.addStretch(1)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_preview_page())
+        self.board = GroupBoard(self)
+        self.stack.addWidget(self.board)
+        self.edit = EditPanel()
+        self.edit.applied.connect(self._edit_applied)
+        self.stack.addWidget(self.edit)
+
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(0)
+        tl.addLayout(tabrow)
+        tl.addWidget(self.stack, 1)
+
+        self.strip = StripPane(self)
+        self.wire_pane(self.strip)
+        self.strip.title_changed.connect(lambda _p: QTimer.singleShot(0, self._autoselect))
+
+        self.vsplit = GripSplitter(Qt.Orientation.Vertical)
+        self.vsplit.setHandleWidth(12)
+        self.vsplit.addWidget(top)
+        self.vsplit.addWidget(self.strip)
+        self.vsplit.setStretchFactor(0, 1)
+        self.vsplit.setStretchFactor(1, 0)
+        self.vsplit.setCollapsible(0, False)
+        self.strip.setMinimumHeight(150)
+        self.vsplit.setSizes([640, 300])
+        self.vsplit.splitterMoved.connect(lambda *_: self._remember_split())
+        self._strip_h = 300
+        central = QWidget()
+        cl = QHBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.tabbar)
+        cl.addWidget(self.vsplit, 1)
+        self.setCentralWidget(central)
+        self._update_mode_title()
+
+        self._prev_timer = QTimer(self, singleShot=True, interval=100)
+        self._prev_timer.timeout.connect(self._update_views)
+
+        # 左右キー(プレビュー表示中のみ)
+        for key, d in (("Left", -1), ("Right", 1)):
+            sc = QShortcut(QKeySequence(key), self.preview_page)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(lambda d=d: self.step_selection(d))
+
+        geo = self.settings.value("geometry")
+        if geo:
+            self.restoreGeometry(geo)
+        self._restore_folders(start_folder)
+        self._restore_strip_state()
+        self.refresh_icons()
+        self.rebuild_toolbar()
+        self._set_active(self.strip)
+        try:
+            QApplication.instance().styleHints().colorSchemeChanged.connect(self._system_theme_changed)
+        except Exception:
+            pass
+
+    # ================================================================ ペイン接続
+    def wire_pane(self, pane: ThumbPane):
+        pane.selection_changed.connect(self._pane_selection)
+        pane.activated.connect(self._set_active)
+        pane.open_requested.connect(self._open_viewer)
+        pane.context_requested.connect(self._pane_menu)
+
+    def pane_removed(self, pane: ThumbPane):
+        if pane is self.active:
+            self.active = None
+            self._prev_timer.start()
+
+    # ================================================================ アクション
+    def _def(self, ident, text, icon, slot, shortcut=None, tip=None):
+        a = QAction(text, self)
+        a.setProperty("icon_name", icon)
+        a.setToolTip(tip or text)
+        a.triggered.connect(lambda _c=False: slot())
+        if shortcut:
+            a.setShortcut(shortcut)
+        self._actions[ident] = a
+        return a
+
+    def _build_actions(self):
+        d = self._def
+        d("open_folder", "フォルダを開く", "folder-open", self.open_folder_action, "Ctrl+O", "このタブのフォルダを変更")
+        d("new_folder_tab", "フォルダを新しいタブで開く", "columns", lambda: self.strip.add_tab_dialog(), "Ctrl+T")
+        d("refresh", "更新", "refresh", self.refresh_all, "F5")
+        d("rename", "一括リネーム", "rename", self.do_rename, "F2")
+        d("edit", "編集タブへ", "edit", lambda: self.tabbar.setCurrentIndex(TAB_EDIT), "Ctrl+E")
+        d("undo", "リネーム取消", "undo", self.undo_rename, "Ctrl+Z", "直前のリネームを元に戻す")
+        d("delete", "削除", "trash", self.do_delete, "Del",
+          "フォルダ一覧:ごみ箱へ移動 / グループ内:グループから外す(元ファイルは残る)")
+        d("move", "移動…", "move", lambda: self.move_copy(True), None, "別のフォルダへ移動")
+        d("copy", "コピー…", "copy", lambda: self.move_copy(False), None, "別のフォルダへコピー")
+        d("group_new", "新規グループ", "tag", self.new_group, "Ctrl+G")
+        d("group_add", "グループに追加", "plus", self.popup_assign_menu, None, "選択した画像をグループに追加")
+        d("group_remove", "グループから外す", "minus", self.unassign_selected, None, "グループから外す(元ファイルは残る)")
+        d("auto_group", "自動グループ", "wand", self.popup_auto_menu, None, "拡張子・日付・向きで自動グループ分け")
+        d("create_folders", "グループ→フォルダ", "folder-plus", lambda: self.create_folders(),
+          None, "グループごとにフォルダを作って移動/コピー")
+        d("export_pdf", "PDF に書き出し・印刷…", "file-text", self.export_pdf, "Ctrl+P",
+          "選択した画像・フォルダ・グループを PDF に書き出す")
+        d("viewer", "拡大ビューア", "eye", self.open_viewer_selected)
+        d("select_all", "すべて選択", "check-all", self.select_all, "Ctrl+A")
+        d("reveal", "エクスプローラーで表示", "external", self.reveal)
+        d("theme_toggle", "ライト/ダーク切替", "moon", self.toggle_theme)
+        d("settings", "設定", "settings", self.open_settings, "Ctrl+,")
+        d("customize_toolbar", "ツールバー編集", "palette", lambda: self.open_settings(2))
+        d("shortcuts", "ショートカット一覧", "keyboard", self.show_shortcuts, "F1")
+        d("toggle_strip", "下部の画像一覧を隠す/表示", "down", self.toggle_strip, "Ctrl+B")
+        d("tab_preview", "プレビュー", "image", lambda: self.tabbar.setCurrentIndex(TAB_PREVIEW), "Ctrl+1")
+        d("tab_group", "グループ", "layers", lambda: self.tabbar.setCurrentIndex(TAB_GROUP), "Ctrl+2")
+        d("tab_edit", "編集", "edit", lambda: self.tabbar.setCurrentIndex(TAB_EDIT), "Ctrl+3")
+        self._actions["undo"].setEnabled(False)
+
+    def act(self, ident) -> QAction:
+        return self._actions[ident]
+
+    def registry(self):
+        return [(i, a.text(), a.icon()) for i, a in self._actions.items()]
+
+    def register_icon_widget(self, w: QWidget):
+        name = w.property("icon_name")
+        self._icon_widgets.append((w, name))
+        w.setIcon(svg_icon(name, self.tk["text"]))
+
+    def refresh_icons(self):
+        c = self.tk["text"]
+        for ident, a in self._actions.items():
+            n = a.property("icon_name")
+            if ident == "theme_toggle":
+                n = "sun" if self.mode == "dark" else "moon"
+                a.setText("ライトモードにする" if self.mode == "dark" else "ダークモードにする")
+            a.setIcon(svg_icon(n, c))
+        self.tabbar.set_icons(self.tk["muted"])
+        refresh_themed(self.tk)
+        alive = []
+        for w, n in self._icon_widgets:
+            try:
+                w.setIcon(svg_icon(n, c))
+                alive.append((w, n))
+            except RuntimeError:
+                pass
+        self._icon_widgets = alive
+
+    # ================================================================ メニュー・ツールバー
+    def _build_menu(self):
+        mb = self.menuBar()
+        A = self.act
+        f = mb.addMenu("ファイル(&F)")
+        for i in ("open_folder", "new_folder_tab", "refresh"):
+            f.addAction(A(i))
+        f.addSeparator()
+        f.addAction(A("export_pdf"))
+        f.addSeparator()
+        f.addAction("終了", self.close)
+        e = mb.addMenu("編集(&E)")
+        for i in ("rename", "undo", None, "move", "copy", "delete", None, "select_all"):
+            e.addAction(A(i)) if i else e.addSeparator()
+        g = mb.addMenu("グループ(&G)")
+        for i in ("group_new", "group_add", "group_remove", None, "auto_group", "create_folders"):
+            g.addAction(A(i)) if i else g.addSeparator()
+        v = mb.addMenu("表示(&V)")
+        for i in ("tab_preview", "tab_group", "tab_edit", None, "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
+            v.addAction(A(i)) if i else v.addSeparator()
+        h = mb.addMenu("ヘルプ(&H)")
+        h.addAction(A("shortcuts"))
+
+    def rebuild_toolbar(self):
+        tb = self.toolbar
+        tb.clear()
+        seen = set()
+        for ident in self.prefs.toolbar_items:
+            ident = OLD_TOOLBAR_IDS.get(ident, ident)
+            if ident == "|":
+                tb.addSeparator()
+            elif ident in self._actions and ident not in seen:
+                seen.add(ident)
+                tb.addAction(self._actions[ident])
+        style = {"icon": Qt.ToolButtonStyle.ToolButtonIconOnly, "text": Qt.ToolButtonStyle.ToolButtonTextOnly,
+                 "icon_text_side": Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
+                 "icon_text_under": Qt.ToolButtonStyle.ToolButtonTextUnderIcon}[self.prefs.toolbar_style]
+        tb.setToolButtonStyle(style)
+        tb.setIconSize(QSize(self.prefs.icon_size, self.prefs.icon_size))
+        tb.setMovable(not self.prefs.toolbar_locked)
+        tb.setFloatable(False)
+
+    def _toolbar_menu(self, pos):
+        m = QMenu(self)
+        sm = m.addMenu("ボタンの表示形式")
+        for t, v in STYLES:
+            a = sm.addAction(t)
+            a.setCheckable(True)
+            a.setChecked(self.prefs.toolbar_style == v)
+            a.triggered.connect(lambda _c=False, v=v: self._set_pref(toolbar_style=v))
+        lock = m.addAction("ツールバーを固定")
+        lock.setCheckable(True)
+        lock.setChecked(self.prefs.toolbar_locked)
+        lock.triggered.connect(lambda on: self._set_pref(toolbar_locked=on))
+        m.addSeparator()
+        m.addAction("ツールバーをカスタマイズ…", lambda: self.open_settings(2))
+        m.exec(self.toolbar.mapToGlobal(pos))
+
+    def _set_pref(self, **kw):
+        self.apply_prefs(replace(self.prefs, **kw))
+
+    # ================================================================ 設定・テーマ
+    def apply_prefs(self, prefs: Prefs):
+        self.prefs = prefs
+        prefs.save(self.settings)
+        self.mode, self.tk = apply_theme(QApplication.instance(), prefs)
+        set_titlebar_dark(self, self.mode == "dark")
+        self.refresh_icons()
+        self.rebuild_toolbar()
+        self.strip.apply_prefs()
+        for card in self.board.cards.values():
+            card.pane.apply_prefs()
+            card.restyle()
+        self.edit.compare.accent = QColor(self.tk["accent"])
+        self.edit.compare.update()
+        self._update_views()
+
+    def open_settings(self, tab: int = 0):
+        dlg = SettingsDialog(self.prefs, self.registry(), self, tab)
+        dlg.applied.connect(self.apply_prefs)
+        dlg.exec()
+
+    def toggle_theme(self):
+        self._set_pref(theme="light" if self.mode == "dark" else "dark")
+
+    def _system_theme_changed(self, *_):
+        if self.prefs.theme == "system":
+            self.apply_prefs(self.prefs)
+
+    def show_shortcuts(self):
+        QMessageBox.information(self, "ショートカット一覧", SHORTCUTS)
+
+    # ================================================================ プレビューページ
+    def _build_preview_page(self) -> QWidget:
+        page = QWidget()
+        self.preview_page = page
+        self.view = ImageView()
+        self.view.setObjectName("imageView")
+        self.view.doubleClicked.connect(self.open_viewer_selected)
+        self.hint = QLabel("下のフォルダ一覧から画像を選ぶと、ここに大きく表示されます")
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint.setObjectName("muted")
+        self.view_stack = QStackedWidget()
+        self.view_stack.addWidget(self.hint)
+        self.view_stack.addWidget(self.view)
+
+        self.prev_name = ElidedLabel()
+        self.prev_name.setObjectName("paneTitle")
+        row = QHBoxLayout()
+        b_prev, b_next = QPushButton("前へ"), QPushButton("次へ")
+        themed(b_prev, "chevron-left", "text", 16)
+        themed(b_next, "chevron-right", "text", 16)
+        b_next.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        b_fit, b_100, b_big = QPushButton("全体表示"), QPushButton("等倍"), QPushButton("拡大ビューア")
+        b_prev.clicked.connect(lambda: self.step_selection(-1))
+        b_next.clicked.connect(lambda: self.step_selection(1))
+        b_fit.clicked.connect(lambda: self.view.fit_now())
+        b_100.clicked.connect(lambda: self.view.actual_size())
+        b_big.clicked.connect(self.open_viewer_selected)
+        for b in (b_prev, b_next, b_fit, b_100):
+            row.addWidget(b)
+        row.addWidget(self.prev_name, 1)
+        row.addWidget(b_big)
+
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(10, 6, 6, 6)
+        ll.addWidget(self.view_stack, 1)
+        ll.addLayout(row)
+
+        self.meta = QTableWidget(0, 2)
+        self.meta.setHorizontalHeaderLabels(["項目", "値"])
+        self.meta.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.meta.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.meta.verticalHeader().setVisible(False)
+        self.meta.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.meta.setWordWrap(True)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(6, 6, 10, 6)
+        t = QLabel("情報")
+        t.setObjectName("paneTitle")
+        rl.addWidget(t)
+        rl.addWidget(self.meta, 1)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setStretchFactor(0, 1)
+        split.setSizes([1000, 320])
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(split)
+        return page
+
+    # ================================================================ 下部の画像一覧(表示/非表示・高さ)
+    def _remember_split(self):
+        if self.strip.isVisible():
+            h = self.vsplit.sizes()[1]
+            if h > 0:
+                self._strip_h = h
+                self.settings.setValue("strip_height", h)
+
+    def _restore_strip_state(self):
+        try:
+            self._strip_h = int(self.settings.value("strip_height", 300))
+        except (TypeError, ValueError):
+            self._strip_h = 300
+        if str(self.settings.value("strip_visible", "true")).lower() == "false":
+            self.toggle_strip(False)
+        else:
+            total = sum(self.vsplit.sizes()) or 900
+            self.vsplit.setSizes([max(100, total - self._strip_h), self._strip_h])
+
+    def toggle_strip(self, show: bool | None = None):
+        if show is None:
+            show = not self.strip.isVisible()
+        self.strip.setVisible(show)
+        self.b_strip.blockSignals(True)
+        self.b_strip.setChecked(show)
+        self.b_strip.blockSignals(False)
+        set_themed_icon(self.b_strip, "chevron-down" if show else "chevron-up")
+        self.settings.setValue("strip_visible", "true" if show else "false")
+        if show:
+            total = sum(self.vsplit.sizes()) or self.vsplit.height()
+            self.vsplit.setSizes([max(100, total - self._strip_h), self._strip_h])
+
+    # ================================================================ タブ・選択
+    def _update_mode_title(self):
+        i = self.tabbar.currentIndex()
+        self.mode_title.setText(TABS[i][0])
+        self.setProperty("modeIdx", i)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def _tab_changed(self, i: int):
+        self.stack.setCurrentIndex(i)
+        self._update_mode_title()
+        self._update_views()
+
+    def _set_active(self, pane: ThumbPane):
+        if self.active is pane:
+            return
+        if self.active is not None:
+            try:
+                self.active.set_active(False)
+            except RuntimeError:
+                pass
+        self.active = pane
+        pane.set_active(True)
+        self._prev_timer.start()
+        self._update_status()
+
+    def _pane_selection(self, pane: ThumbPane):
+        if pane.selected_paths():
+            self._set_active(pane)
+            for other in [self.strip] + [c.pane for c in self.board.cards.values()]:
+                if other is not pane:
+                    other.clear_selection_silent()
+        if pane is self.active:
+            self._prev_timer.start()
+            self._update_status()
+
+    def selected_paths(self) -> list[Path]:
+        return self.active.selected_paths() if self.active else []
+
+    def _need_selection(self) -> list[Path]:
+        sel = self.selected_paths()
+        if not sel:
+            QMessageBox.information(self, "画像を選択", "対象の画像を選択してください。\n(Ctrl+A でそのパネルをすべて選択)")
+        return sel
+
+    def _text_focus(self):
+        w = QApplication.focusWidget()
+        return w if isinstance(w, QLineEdit) else None
+
+    def select_all(self):
+        if (w := self._text_focus()):
+            w.selectAll()
+        elif self.active:
+            self.active.select_all()
+
+    def step_selection(self, d: int):
+        pane = self.strip
+        if not pane.shown:
+            return
+        sel = pane.selected_paths()
+        i = pane.shown.index(sel[0]) if sel and sel[0] in pane.shown else -1
+        j = min(len(pane.shown) - 1, max(0, i + d))
+        pane.select([pane.shown[j]])
+        it = pane.items.get(str(pane.shown[j]))
+        if it:
+            pane.list.scrollToItem(it)
+
+    def _autoselect(self):
+        """フォルダを開いた直後に先頭の画像を選び、プレビューが空にならないようにする。"""
+        if self.strip.shown and not self.selected_paths():
+            self.strip.select([self.strip.shown[0]])
+
+    def _update_status(self):
+        sel = self.selected_paths()
+        size = 0
+        for p in sel:
+            try:
+                size += p.stat().st_size
+            except OSError:
+                pass
+        where = str(self.strip.folder) if self.strip.folder else ""
+        self.status_lbl.setText(f"{where}    {len(self.strip.paths)} 枚")
+        self.sel_lbl.setText(f"選択 {len(sel)} 枚" + (f" ({size / 1048576:.1f} MB)" if sel else ""))
+
+    def _update_views(self):
+        sel = self.selected_paths()
+        tab = self.tabbar.currentIndex()
+        if tab == TAB_EDIT:
+            self.edit.set_files(sel)
+        elif tab == TAB_PREVIEW:
+            self._update_preview(sel)
+
+    def _update_preview(self, sel: list[Path]):
+        if not sel:
+            self.view_stack.setCurrentIndex(0)
+            self.prev_name.set_full("")
+            self.meta.setRowCount(0)
+            return
+        p = sel[0]
+        self.prev_name.set_full(p.name + (f"  (他 {len(sel) - 1} 枚を選択中)" if len(sel) > 1 else ""))
+        try:
+            self.view.set_image(load_qimage(p, 2600))
+            self.view_stack.setCurrentIndex(1)
+        except Exception as e:
+            self.view.set_image(None)
+            self.hint.setText(f"表示できません\n{e}")
+            self.view_stack.setCurrentIndex(0)
+        rows = [("場所", str(p.parent))]
+        g = self.store.group_of(p)
+        if g:
+            rows.append(("グループ", g))
+        rows += read_metadata(p)
+        self.meta.setRowCount(len(rows))
+        for r, (k, v) in enumerate(rows):
+            self.meta.setItem(r, 0, QTableWidgetItem(k))
+            self.meta.setItem(r, 1, QTableWidgetItem(v))
+        self.meta.resizeRowsToContents()
+
+    def _open_viewer(self, paths: list[Path], idx: int):
+        if paths:
+            from .viewer import ViewerDialog
+            ViewerDialog(paths, idx, self).exec()
+
+    def open_viewer_selected(self):
+        pane = self.active or self.strip
+        sel = pane.selected_paths()
+        if sel and sel[0] in pane.shown:
+            self._open_viewer(pane.shown, pane.shown.index(sel[0]))
+
+    # ================================================================ フォルダ
+    def _restore_folders(self, start_folder: Path | None):
+        tabs, current = [], 0
+        if start_folder:
+            tabs = [str(start_folder)]
+        elif self.prefs.restore_panes:
+            try:
+                spec = json.loads(self.settings.value("strip_spec", "{}"))
+                tabs, current = spec.get("tabs", []), int(spec.get("current", 0))
+            except (ValueError, TypeError):
+                tabs = []
+        tabs = [t for t in tabs if Path(t).is_dir()]
+        if not tabs:
+            last = Path(self.settings.value("last_folder", str(Path.home() / "Pictures")))
+            tabs = [str(last if last.is_dir() else Path.home())]
+        for t in tabs:
+            self.strip.add_tab(Path(t), activate=False)
+        self.strip.tabs.setCurrentIndex(min(current, len(tabs) - 1) if not start_folder else 0)
+        self.strip._tab_changed(self.strip.tabs.currentIndex())
+
+    def open_folder_action(self):
+        d = QFileDialog.getExistingDirectory(self, "画像フォルダを選択", str(self.strip.folder or Path.home()))
+        if d:
+            self.strip.set_folder(Path(d))
+            self.settings.setValue("last_folder", d)
+
+    def choose_folder_for(self, pane):
+        self.open_folder_action()
+
+    def refresh_all(self, select: list[Path] | None = None):
+        self.strip.refresh(select=select if select is not None else None)
+        self.board.refresh()
+        self._update_status()
+
+    # ================================================================ リネーム・編集・削除・移動
+    def do_rename(self):
+        sel = self._need_selection()
+        if not sel:
+            return
+        groups = {p: self.store.group_of(p) or "" for p in sel}
+        dlg = RenameDialog(sel, groups, self)
+        if dlg.exec() != RenameDialog.DialogCode.Accepted or not dlg.renamed:
+            return
+        self.undo_stack.append(dlg.renamed)
+        self.act("undo").setEnabled(True)
+        self._after_rename(dlg.renamed, True)
+
+    def undo_rename(self):
+        if (w := self._text_focus()):
+            w.undo()
+            return
+        if not self.undo_stack:
+            return
+        done = self.undo_stack[-1]
+        try:
+            undo_renames(done)
+        except Exception as e:
+            QMessageBox.critical(self, "元に戻せません", str(e))
+            return
+        self.undo_stack.pop()
+        self.act("undo").setEnabled(bool(self.undo_stack))
+        self._after_rename(done, False)
+
+    def _after_rename(self, done, forward: bool):
+        newsel = []
+        for src, dst in done:
+            a, b = (src, dst) if forward else (dst, src)
+            self.store.rename_file(a, b)
+            self.thumbs.move(a, b)
+            newsel.append(b)
+        self.store.save()
+        self.refresh_all(select=newsel)
+        self.statusBar().showMessage(f"{len(done)} 件の名前を{'変更' if forward else '元に戻'}しました", 5000)
+
+    def _edit_applied(self, results):
+        for r in results:
+            self.thumbs.invalidate(r.src)
+        self.refresh_all()
+
+    def do_delete(self):
+        """フォルダ一覧ではごみ箱へ。グループ内ではグループから外すだけ(元のファイルは消さない)。"""
+        if (w := self._text_focus()):
+            w.del_()
+            return
+        pane, sel = self.active, self.selected_paths()
+        if not pane or not sel:
+            return
+        if pane.kind == "card":
+            self.assign(sel, None)
+            self.statusBar().showMessage(
+                f"{len(sel)} 枚をグループ「{pane.group}」から外しました(元のファイルは残っています)", 6000)
+            return
+        if self.prefs.confirm_delete:
+            names = "\n".join(f"・{p.name}" for p in sel[:8]) + (f"\n…ほか {len(sel) - 8} 件" if len(sel) > 8 else "")
+            if QMessageBox.question(self, "ごみ箱へ移動", f"{len(sel)} 件をごみ箱へ移動しますか?\n\n{names}"
+                                    ) != QMessageBox.StandardButton.Yes:
+                return
+        failed, gone = [], []
+        for p in sel:
+            if QFile.moveToTrash(str(p)):
+                gone.append(p)
+                self.thumbs.invalidate(p)
+            else:
+                failed.append(p.name)
+        if gone:
+            self.store.forget(gone)
+        self.refresh_all(select=[])
+        if failed:
+            QMessageBox.warning(self, "削除できませんでした", "\n".join(failed[:10]))
+        else:
+            self.statusBar().showMessage(f"{len(gone)} 件をごみ箱へ移動しました", 5000)
+
+    def move_copy(self, move: bool):
+        sel = self._need_selection()
+        if not sel:
+            return
+        d = QFileDialog.getExistingDirectory(self, "移動先" if move else "コピー先",
+                                             str(self.strip.folder or Path.home()))
+        if not d:
+            return
+        dest_dir = Path(d)
+        done, errors = 0, []
+        for p in sel:
+            dst = dest_dir / p.name
+            i = 1
+            while dst.exists():
+                dst = dest_dir / f"{p.stem}_{i}{p.suffix}"
+                i += 1
+            try:
+                if move:
+                    shutil.move(str(p), str(dst))
+                    self.store.rename_file(p, dst)
+                    self.thumbs.move(p, dst)
+                else:
+                    shutil.copy2(p, dst)
+                done += 1
+            except OSError as e:
+                errors.append(f"{p.name}: {e}")
+        self.store.save()
+        self.refresh_all(select=[])
+        msg = f"{done} 件を{'移動' if move else 'コピー'}しました。"
+        if errors:
+            QMessageBox.warning(self, "一部失敗", msg + "\n\n" + "\n".join(errors[:8]))
+        else:
+            self.statusBar().showMessage(msg, 5000)
+
+    # ================================================================ グループ
+    def new_group(self) -> str | None:
+        name, ok = QInputDialog.getText(self, "新規グループ", "グループ名:", text=self.store.unique_name())
+        name = name.strip()
+        if not ok or not name:
+            return None
+        sel = self.selected_paths()
+        self.store.ensure(name)
+        if sel and QMessageBox.question(self, "グループに追加",
+                                        f"選択中の {len(sel)} 枚を「{name}」に追加しますか?"
+                                        ) == QMessageBox.StandardButton.Yes:
+            self.assign(sel, name)
+        return name
+
+    def drop_to_new_group(self, paths: list[Path]):
+        """空きスペースへのドロップ: 「新規グループ」を自動で作って追加。"""
+        if not paths:
+            return
+        name = self.store.unique_name()
+        self.store.ensure(name)
+        self.assign(paths, name)
+        self.statusBar().showMessage(f"グループ「{name}」を自動作成して {len(paths)} 枚を追加しました", 6000)
+
+    def assign(self, paths: list[Path], group: str | None):
+        if paths:
+            self.store.set(paths, group)
+            self._update_status()
+
+    def unassign_selected(self):
+        sel = self._need_selection()
+        if sel:
+            self.assign(sel, None)
+            self.statusBar().showMessage(f"{len(sel)} 枚をグループから外しました(元のファイルは残っています)", 6000)
+
+    def popup_assign_menu(self):
+        if not self._need_selection():
+            return
+        m = QMenu(self)
+        self._fill_assign_menu(m)
+        m.exec(QCursor.pos())
+
+    def _fill_assign_menu(self, menu: QMenu):
+        for name, col in self.store.groups.items():
+            pm = QPixmap(12, 12)
+            pm.fill(QColor(col))
+            menu.addAction(QIcon(pm), name, lambda n=name: self.assign(self.selected_paths(), n))
+        if self.store.groups:
+            menu.addSeparator()
+        menu.addAction("＋ 新規グループに追加(名前は自動)", lambda: self.drop_to_new_group(self.selected_paths()))
+        menu.addAction("＋ 名前を付けて新規グループ…", self.new_group)
+
+    def popup_auto_menu(self):
+        m = QMenu(self)
+        self._fill_auto_menu(m)
+        m.exec(QCursor.pos())
+
+    def _fill_auto_menu(self, menu: QMenu):
+        for label, kind in (("拡張子(形式)ごと", "ext"), ("撮影月ごと", "month"), ("撮影日ごと", "day"),
+                            ("縦・横の向きごと", "orient")):
+            menu.addAction(label, lambda k=kind: self.auto_group(k))
+
+    def rename_group(self, old: str):
+        new, ok = QInputDialog.getText(self, "グループ名を変更", "新しい名前:", text=old)
+        new = new.strip()
+        if ok and new and new != old:
+            try:
+                self.store.rename_group(old, new)
+            except ValueError as e:
+                QMessageBox.warning(self, "変更できません", str(e))
+
+    def recolor_group(self, name: str):
+        c = QColorDialog.getColor(QColor(self.store.color(name)), self, "グループの色")
+        if c.isValid():
+            self.store.set_color(name, c.name())
+
+    def clear_group(self, name: str):
+        self.store.set(self.store.members(name), None)
+
+    def close_group(self, name: str):
+        """グループをすぐ閉じる(画像ファイルは残る)。「閉じたグループを戻す」で復元できる。"""
+        if name not in self.store.groups:
+            return
+        self.closed_groups.append([self.store.snapshot(name)])
+        self.store.delete_group(name)
+        self.statusBar().showMessage(f"グループ「{name}」を閉じました(画像ファイルは残っています)。"
+                                     "「閉じたグループを戻す」で復元できます", 8000)
+        if self.board:
+            self.board.relayout()
+
+    def close_all_groups(self):
+        if not self.store.groups:
+            return
+        snaps = [self.store.snapshot(n) for n in list(self.store.groups)]
+        self.closed_groups.append(snaps)
+        for sn in snaps:
+            self.store.groups.pop(sn["name"], None)
+            self.store.meta.pop(sn["name"], None)
+        self.store.assign.clear()
+        self.store.display.clear()
+        self.store._commit()
+        self.statusBar().showMessage(f"{len(snaps)} 個のグループをすべて閉じました(画像ファイルは残っています)", 8000)
+        if self.board:
+            self.board.relayout()
+
+    def restore_groups(self):
+        if not self.closed_groups:
+            return
+        for sn in self.closed_groups.pop():
+            self.store.restore(sn)
+        if self.board:
+            self.board.relayout()
+
+    def delete_group(self, name: str):
+        if QMessageBox.question(self, "グループ削除", f"「{name}」を削除しますか?(画像ファイルは消えません)"
+                                ) == QMessageBox.StandardButton.Yes:
+            self.store.delete_group(name)
+
+    def auto_group(self, kind: str):
+        targets = self.selected_paths() or list(self.strip.shown)
+        if not targets:
+            QMessageBox.information(self, "対象なし", "フォルダ一覧に画像がありません。")
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        by: dict[str, list[Path]] = {}
+        try:
+            for p in targets:
+                if kind == "ext":
+                    n = p.suffix.lstrip(".").upper() or "(拡張子なし)"
+                elif kind in ("month", "day"):
+                    dt = get_date_taken(p) or datetime.fromtimestamp(p.stat().st_mtime)
+                    n = dt.strftime("%Y-%m" if kind == "month" else "%Y-%m-%d")
+                else:
+                    try:
+                        from PIL import Image
+                        with Image.open(p) as im:
+                            w, h = im.size
+                            ori = im.getexif().get(0x0112, 1)
+                        if ori in (5, 6, 7, 8):
+                            w, h = h, w
+                    except Exception:
+                        w = h = 0
+                    n = "横長" if w > h else "縦長" if h > w else "正方形"
+                by.setdefault(n, []).append(p)
+            for n, ps in sorted(by.items()):
+                self.store.ensure(n)
+                self.store.set(ps, n, notify=False)
+            self.store.save()
+            self.store.changed.emit()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(f"{len(targets)} 枚を {len(by)} グループに分けました", 6000)
+
+    def create_folders(self, only_group: str | None = None):
+        counts = {g: self.store.count(g) for g in self.store.groups if only_group in (None, g)}
+        counts = {g: n for g, n in counts.items() if n}
+        if not counts:
+            QMessageBox.information(self, "グループがありません",
+                                    "画像が入っているグループがありません。\n先にグループへ画像を追加してください。")
+            return
+        base = self.strip.folder or Path.home()
+        dlg = GroupFolderDialog(counts, base, self)
+        if dlg.exec() != GroupFolderDialog.DialogCode.Accepted:
+            return
+        base, spec, move = dlg.result_spec()
+        done, errors = 0, []
+        for group, fname in spec:
+            fname = _sanitize(fname)
+            if not fname:
+                errors.append(f"{group}: フォルダ名が空です")
+                continue
+            dest_dir = base / fname
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                errors.append(f"{group}: {e}")
+                continue
+            for src in self.store.members(group):
+                dst = dest_dir / src.name
+                i = 1
+                while dst.exists():
+                    dst = dest_dir / f"{src.stem}_{i}{src.suffix}"
+                    i += 1
+                try:
+                    if move:
+                        shutil.move(str(src), str(dst))
+                        self.store.rename_file(src, dst)   # 移動後もグループ所属を保つ
+                        self.thumbs.move(src, dst)
+                    else:
+                        shutil.copy2(src, dst)
+                    done += 1
+                except OSError as e:
+                    errors.append(f"{src.name}: {e}")
+        self.store.save()
+        self.store.changed.emit()
+        self.refresh_all(select=[])
+        msg = f"{done} 枚を{'移動' if move else 'コピー'}しました。"
+        if errors:
+            msg += f"\n\nエラー {len(errors)} 件:\n" + "\n".join(errors[:8])
+        (QMessageBox.warning if errors else QMessageBox.information)(self, "フォルダ作成", msg)
+
+    # ================================================================ コンテキストメニュー
+    # ================================================================ PDF 書き出し
+    def _group_order(self, name: str) -> list[Path]:
+        """グループカードの表示順(並べ替え・絞り込み後)。カードが無ければ名前順。"""
+        card = self.board.cards.get(name) if self.board else None
+        if card is not None and card.pane.shown:
+            return list(card.pane.shown)
+        from .formats import natural_key
+        return sorted(self.store.members(name), key=lambda p: natural_key(p.name))
+
+    def export_pdf(self, scope: str = "", only_group: str | None = None):
+        from .pdfdialog import PdfExportDialog
+        sel = self.selected_paths()
+        folder = list(self.strip.shown)
+        ftitle = self.strip.folder.name if self.strip.folder else "フォルダ"
+        groups = [(g, self.store.color(g), self._group_order(g)) for g in self.store.groups]
+        groups = [t for t in groups if t[2]]
+        if not (sel or folder or groups):
+            QMessageBox.information(self, "PDF に書き出し", "書き出す画像がありません。フォルダを開くか画像を選択してください。")
+            return
+        if only_group:
+            scope = "groups"
+        elif not scope:
+            if len(sel) > 1:
+                scope = "selection"
+            elif self.tabbar.currentIndex() == TAB_GROUP and groups:
+                scope = "groups"
+            else:
+                scope = "folder"
+        if self.active is not None and self.active.kind == "card" and sel:
+            stitle = getattr(self.active, "group", "") or ftitle
+        else:
+            stitle = sel[0].parent.name if sel else ftitle
+        dlg = PdfExportDialog(self.settings, selection=sel, selection_title=stitle, folder=folder,
+                              folder_title=ftitle, groups=groups, group_of=self.store.group_of, scope=scope,
+                              checked_groups={only_group} if only_group else None,
+                              edit_current=self.edit.edit_params(), parent=self)
+        ok = dlg.exec()
+        if ok and dlg.exported:
+            try:
+                size = f" ({dlg.exported.stat().st_size / 1048576:.1f} MB)"
+            except OSError:
+                size = ""
+            self.statusBar().showMessage(f"PDF を書き出しました: {dlg.exported}{size}", 10000)
+        elif ok and dlg.printed:
+            self.statusBar().showMessage(f"{dlg.printed} ページを印刷に送りました", 8000)
+
+    def _pane_menu(self, pane: ThumbPane, pos):
+        self._set_active(pane)
+        sel = pane.selected_paths()
+        m = QMenu(self)
+        if not sel:
+            m.addAction(self.act("select_all"))
+            m.exec(pos)
+            return
+        m.addAction("拡大ビューアで開く", self.open_viewer_selected)
+        m.addSeparator()
+        in_card = pane.kind == "card"
+        gm = m.addMenu(self.act("group_add").icon(), "別のグループへ" if in_card else "グループに追加")
+        self._fill_assign_menu(gm)
+        if in_card:
+            m.addAction(self.act("group_remove").icon(), "グループから外す(元ファイルは残る)",
+                        lambda: self.unassign_selected())
+        elif any(self.store.group_of(p) for p in sel):
+            m.addAction(self.act("group_remove"))
+        m.addSeparator()
+        m.addAction(self.act("rename"))
+        m.addAction("編集タブで編集", lambda: self.tabbar.setCurrentIndex(TAB_EDIT))
+        m.addAction(self.act("move"))
+        m.addAction(self.act("copy"))
+        m.addAction(self.act("export_pdf").icon(), "選択した画像を PDF に書き出し…", lambda: self.export_pdf("selection"))
+        if not in_card:
+            m.addAction(self.act("delete").icon(), "ごみ箱へ移動", self.do_delete)
+        m.addSeparator()
+        m.addAction("エクスプローラーで表示", self.reveal)
+        m.addAction("既定のアプリで開く", self.open_external)
+        m.addAction("パスをコピー", self.copy_path)
+        m.exec(pos)
+
+    def reveal(self):
+        sel = self.selected_paths()
+        if sel and os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(str(sel[0]))])
+        elif sel:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(sel[0].parent)))
+
+    def open_external(self):
+        sel = self.selected_paths()
+        if sel:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(sel[0])))
+
+    def copy_path(self):
+        sel = self.selected_paths()
+        if sel:
+            QApplication.clipboard().setText("\n".join(str(p) for p in sel))
+            self.statusBar().showMessage("パスをコピーしました", 3000)
+
+    # ================================================================ ドラッグ&ドロップ / 終了
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        urls = [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
+        if not urls:
+            return
+        p = urls[0]
+        self.strip.add_tab(p if p.is_dir() else p.parent)
+        if p.is_file():
+            self.strip.select([p])
+
+    def closeEvent(self, e):
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("strip_spec", json.dumps(self.strip.spec(), ensure_ascii=False))
+        if self.strip.folder:
+            self.settings.setValue("last_folder", str(self.strip.folder))
+        self.thumbs.shutdown()
+        super().closeEvent(e)

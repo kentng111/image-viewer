@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+build/
+dist/
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.pyc
+build/
+dist/
+*.log
+_backup/
+token*.txt
+.env*
+*.key

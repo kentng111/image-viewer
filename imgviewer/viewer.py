@@ -57,11 +57,30 @@ class ViewerDialog(QDialog):
         lay.addWidget(self.info)
         self._show()
 
+    def _start_movie(self, p: Path):
+        """GIF・WebP のアニメーションなら動かす。"""
+        if getattr(self, "movie", None) is not None:
+            self.movie.stop()
+            self.movie.deleteLater()
+            self.movie = None
+        from . import formats
+        if p.suffix.lower() not in formats.ANIM_EXTS:
+            return
+        from PySide6.QtGui import QMovie
+        mv = QMovie(str(p), parent=self)
+        if mv.isValid() and mv.frameCount() != 1:
+            mv.frameChanged.connect(lambda _i, mv=mv: self.item.setPixmap(mv.currentPixmap()))
+            mv.start()
+            self.movie = mv
+        else:
+            mv.deleteLater()
+
     def _show(self):
         p = self.files[self.index]
         try:
             qi = load_qimage(p)
             self.item.setPixmap(QPixmap.fromImage(qi))
+            self._start_movie(p)
             self.scene.setSceneRect(self.item.boundingRect())
             self.view.resetTransform()
             self.view.fit_now()

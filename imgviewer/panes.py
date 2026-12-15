@@ -7,7 +7,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import (QDir, QFileSystemWatcher, QMimeData, QObject, QPoint, QRect, QSize, Qt, QThreadPool, QTimer,
+from PySide6.QtCore import (QDir, QFileSystemWatcher, QMimeData, QUrl, QObject, QPoint, QRect, QSize, Qt, QThreadPool, QTimer,
                             Signal)
 from PySide6.QtGui import QColor, QDrag, QFont, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileSystemModel, QTreeView, QComboBox, QHeaderView, QTreeWidget, QTreeWidgetItem, QFrame, QTabBar, QHBoxLayout, QLabel, QLineEdit,
@@ -36,6 +36,7 @@ class ThumbService(QObject):
         self.pool.setMaxThreadCount(max(2, min(8, os.cpu_count() or 4)))
         self.signals = ThumbSignals()
         self.signals.done.connect(self._done)
+        self.grabber = None              # 動画のコマ取り出し(最初に動画が来たときに作る)
 
     def get(self, path: Path, mtime_ns: int) -> QImage | None:
         k = str(path)
@@ -53,6 +54,19 @@ class ThumbService(QObject):
         self.cache[path] = (mtime_ns, img)
         while len(self.cache) > MAX_CACHE:
             self.cache.popitem(last=False)
+        self.loaded.emit(path)
+        if formats.is_video(Path(path)) and os.environ.get("IMGVIEWER_NO_VIDEO_THUMBS") != "1":
+            if self.grabber is None:
+                from .video import FrameGrabber
+                self.grabber = FrameGrabber(THUMB_SIZE, self)
+                self.grabber.grabbed.connect(self._grabbed)
+            self.grabber.request(Path(path), mtime_ns)
+
+    def _grabbed(self, path: str, mtime_ns, img: QImage):
+        ent = self.cache.get(path)
+        if img.isNull() or not ent or ent[0] != mtime_ns:
+            return
+        self.cache[path] = (mtime_ns, img)
         self.loaded.emit(path)
 
     def invalidate(self, path: Path):
@@ -154,6 +168,8 @@ class DragMixin:
             return
         mime = QMimeData()
         mime.setData(PATHS_MIME, json.dumps([str(p) for p in paths], ensure_ascii=False).encode("utf-8"))
+        # ファイルとしても渡す → エクスプローラー・メール・Word などへドロップするとコピーになる(移動はしない)
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
         drag = QDrag(self)
         drag.setMimeData(mime)
         pm = QPixmap(88, 88)
@@ -912,7 +928,9 @@ class FolderPane(ThumbPane):
             self.refresh()
 
     def source_paths(self):
-        return formats.list_images(self.folder) if self.folder and self.folder.is_dir() else []
+        if not (self.folder and self.folder.is_dir()):
+            return []
+        return formats.list_media(self.folder, getattr(self.ctx, "show_videos", lambda: True)())
 
     def empty_text(self):
         return "フォルダを選んでください" if not self.folder else "このフォルダに画像がありません"

@@ -325,6 +325,12 @@ class MainWindow(QMainWindow):
           "スライドショー(一覧に見えている画像を、選んでいる画像から全画面で)")
         d("find_similar", "似た画像・同じ画像を探す…", "similar", self.find_similar, "Ctrl+D",
           "似た画像・同じ画像を探す(今のフォルダ)")
+        d("search", "画像を探す…", "search", self.open_search, "Ctrl+F",
+          "画像を探す(フォルダをまたいで、名前・評価・色タグ・グループ・撮影日で)")
+        d("xmp_export", "評価・色タグを写真に書き出す(XMP)…", "save", lambda: self.export_xmp(),
+          None, "評価・色タグを写真の XMP に書き出す(Lightroom・Bridge・エクスプローラーで見える)")
+        d("xmp_import", "写真から評価・色タグを読み込む(XMP)", "down", lambda: self.import_xmp(),
+          None, "写真の XMP(Lightroom などで付けたもの)から評価・色タグを読み込む")
         d("compare", "並べて比べる", "compare", self.compare_selected, "Ctrl+K",
           "選んだ 2〜4 枚を並べて比べる(ズーム・位置が連動)")
         d("cull", "ふるい分け", "cull", self.start_cull, "Ctrl+J",
@@ -386,7 +392,7 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
         A = self.act
         f = mb.addMenu("ファイル(&F)")
-        for i in ("open_folder", "new_folder_tab", "refresh"):
+        for i in ("open_folder", "new_folder_tab", "refresh", "search"):
             f.addAction(A(i))
         f.addSeparator()
         f.addAction(A("export_pdf"))
@@ -398,10 +404,18 @@ class MainWindow(QMainWindow):
             e.addAction(A(i)) if i else e.addSeparator()
         lm = mb.addMenu("ラベル(&L)")
         self._fill_label_menu(lm)
+        lm.addSeparator()
+        lm.addAction(A("xmp_export"))
+        lm.addAction(A("xmp_import"))
         g = mb.addMenu("グループ(&G)")
         for i in ("group_new", "group_add", "group_remove", None, "auto_group", "create_folders"):
             g.addAction(A(i)) if i else g.addSeparator()
         v = mb.addMenu("表示(&V)")
+        self.act_videos = QAction("動画も一覧に出す", self)
+        self.act_videos.setCheckable(True)
+        self.act_videos.setChecked(self.show_videos())
+        self.act_videos.toggled.connect(self._toggle_videos)
+        v.addAction(self.act_videos)
         for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", "compare", "cull", None, "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
             v.addAction(A(i)) if i else v.addSeparator()
         h = mb.addMenu("ヘルプ(&H)")
@@ -584,7 +598,33 @@ class MainWindow(QMainWindow):
         self.label_editor.ratingClicked.connect(self.set_rating)
         self.label_editor.colorClicked.connect(self.set_color)
         rl.addWidget(self.label_editor)
+        from .photoextras import HistogramWidget
+        self.b_hist = QToolButton()
+        self.b_hist.setText("色の分布")
+        self.b_hist.setCheckable(True)
+        self.b_hist.setAutoRaise(True)
+        self.b_hist.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.b_hist.setChecked(str(self.settings.value("show_histogram", "true")).lower() == "true")
+        self.hist = HistogramWidget()
+        self.hist.setVisible(self.b_hist.isChecked())
+
+        def _hist_toggled(on):
+            self.hist.setVisible(on)
+            self.settings.setValue("show_histogram", on)
+            themed(self.b_hist, "chevron-down" if on else "chevron-right", "muted", 14)
+            if on:
+                self._prev_timer.start()
+        self.b_hist.toggled.connect(_hist_toggled)
+        themed(self.b_hist, "chevron-down" if self.b_hist.isChecked() else "chevron-right", "muted", 14)
+        rl.addWidget(self.b_hist)
+        rl.addWidget(self.hist)
         rl.addWidget(self.meta, 1)
+        self.b_map = QPushButton("撮影場所を地図で開く")
+        self.b_map.setToolTip("写真の位置情報(GPS)の場所を、ブラウザの地図(OpenStreetMap)で開きます")
+        themed(self.b_map, "external", "text", 15)
+        self.b_map.clicked.connect(lambda: self.open_map())
+        self.b_map.hide()
+        rl.addWidget(self.b_map)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(left)
@@ -717,28 +757,92 @@ class MainWindow(QMainWindow):
         sel = self.selected_paths()
         tab = self.tabbar.currentIndex()
         if tab == TAB_EDIT:
-            self.edit.set_files(sel)
+            from . import formats
+            self.edit.set_files(formats.images_only(sel))
         elif tab == TAB_PREVIEW:
             self._update_preview(sel)
 
+    def show_videos(self) -> bool:
+        return str(self.settings.value("show_videos", "true")).lower() == "true"
+
+    def _toggle_videos(self, on: bool):
+        self.settings.setValue("show_videos", on)
+        self.refresh_all()
+
+    def _stop_media(self):
+        if getattr(self, "_movie", None) is not None:
+            self._movie.stop()
+            self._movie.deleteLater()
+            self._movie = None
+        if getattr(self, "video_panel", None) is not None:
+            self.video_panel.stop()
+
+    def _video_panel(self):
+        if getattr(self, "video_panel", None) is None:
+            from .video import VideoPanel
+            self.video_panel = VideoPanel()
+            self.view_stack.addWidget(self.video_panel)
+        return self.video_panel
+
+    def _play_animation(self, p: Path) -> bool:
+        """GIF・WebP のアニメーションなら動かして True。"""
+        from . import formats
+        if p.suffix.lower() not in formats.ANIM_EXTS:
+            return False
+        try:
+            from PIL import Image
+            with Image.open(p) as im:
+                if getattr(im, "n_frames", 1) <= 1:
+                    return False
+        except Exception:  # noqa: BLE001
+            return False
+        from PySide6.QtGui import QMovie
+        mv = QMovie(str(p), parent=self)
+        if not mv.isValid():
+            mv.deleteLater()
+            return False
+        mv.setCacheMode(QMovie.CacheMode.CacheAll)
+        mv.jumpToFrame(0)
+        self.view.set_image(mv.currentImage())
+        mv.frameChanged.connect(lambda _i, mv=mv: self.view.item.setPixmap(mv.currentPixmap()))
+        self._movie = mv
+        mv.start()
+        self.view_stack.setCurrentIndex(1)
+        return True
+
     def _update_preview(self, sel: list[Path]):
+        self._stop_media()
         if not sel:
             self.view_stack.setCurrentIndex(0)
             self.prev_name.set_full("")
             self.meta.setRowCount(0)
             self.label_editor.set_state(0, None, enabled=False)
+            self.hist.set_data(None)
+            self.b_map.hide()
             return
         p = sel[0]
         self.prev_name.set_full(p.name + (f"  (他 {len(sel) - 1} 枚を選択中)" if len(sel) > 1 else ""))
         self.label_editor.set_state(self.labels.rating_of(p), self.labels.color_of(p))
+        from . import formats
+        if formats.is_video(p):
+            self._show_video_preview(p)
+            return
         try:
-            self.view.set_image(load_qimage(p, 2600))
-            self.view_stack.setCurrentIndex(1)
+            if not self._play_animation(p):
+                self.view.set_image(load_qimage(p, 2600))
+                self.view_stack.setCurrentIndex(1)
         except Exception as e:
             self.view.set_image(None)
             self.hint.setText(f"表示できません\n{e}")
             self.view_stack.setCurrentIndex(0)
         rows = [("場所", str(p.parent))]
+        from .photoextras import format_latlon, gps_of, histogram
+        if self.b_hist.isChecked():
+            self.hist.set_data(histogram(p))
+        gps = gps_of(p)
+        self.b_map.setVisible(gps is not None)
+        if gps:
+            rows.append(("撮影場所", format_latlon(*gps)))
         g = self.store.group_of(p)
         if g:
             rows.append(("グループ", g))
@@ -797,15 +901,51 @@ class MainWindow(QMainWindow):
     def _labels_changed(self):
         self._prev_timer.start()       # 情報欄を更新
 
+    def _show_video_preview(self, p: Path):
+        self.hist.set_data(None)
+        self.b_map.hide()
+        try:
+            panel = self._video_panel()
+            panel.set_source(p)
+            self.view_stack.setCurrentWidget(panel)
+        except Exception as e:  # noqa: BLE001 — 動画の部品が使えない
+            self.hint.setText(f"動画を再生できません\n{e}\n(右クリック →「既定のアプリで開く」)")
+            self.view_stack.setCurrentIndex(0)
+        rows = [("場所", str(p.parent)), ("種類", f"動画({p.suffix.lstrip('.').upper()})")]
+        g = self.store.group_of(p)
+        if g:
+            rows.append(("グループ", g))
+        try:
+            st = p.stat()
+            rows += [("ファイルサイズ", f"{st.st_size:,} bytes"),
+                     ("更新日時", datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"))]
+        except OSError:
+            rows.append(("状態", "ファイルが見つかりません"))
+        self.meta.setRowCount(len(rows))
+        for r, (k, v) in enumerate(rows):
+            self.meta.setItem(r, 0, QTableWidgetItem(k))
+            self.meta.setItem(r, 1, QTableWidgetItem(v))
+        self.meta.resizeRowsToContents()
+
     def _open_viewer(self, paths: list[Path], idx: int):
-        if paths:
-            from .viewer import ViewerDialog
-            ViewerDialog(paths, idx, self).exec()
+        if not paths:
+            return
+        from . import formats
+        target = paths[idx] if 0 <= idx < len(paths) else paths[0]
+        if formats.is_video(target):           # 動画はプレビューで再生(拡大ビューアは画像だけ)
+            self.tabbar.setCurrentIndex(TAB_PREVIEW)
+            if getattr(self, "video_panel", None) is not None:
+                self.video_panel.toggle()
+            return
+        imgs = formats.images_only(paths)
+        from .viewer import ViewerDialog
+        ViewerDialog(imgs, imgs.index(target), self).exec()
 
     def start_slideshow(self):
         """一覧に見えている画像(絞り込み・並び順どおり)を、選んでいる画像から全画面で。"""
+        from . import formats
         pane = self.active or self.strip
-        files = list(pane.shown)
+        files = formats.images_only(pane.shown)
         if not files:
             QMessageBox.information(self, "スライドショー", "一覧に画像がありません。")
             return
@@ -832,6 +972,91 @@ class MainWindow(QMainWindow):
         self.dup_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.dup_dialog.destroyed.connect(lambda *_: setattr(self, "dup_dialog", None))
         self.dup_dialog.show()
+
+    def open_map(self, path: Path | None = None) -> str | None:
+        """撮影場所をブラウザの地図で開く。開いた URL を返す(位置情報が無ければ None)。"""
+        from .photoextras import gps_of, map_url
+        sel = [path] if path else self.selected_paths()
+        gps = gps_of(sel[0]) if sel else None
+        if not gps:
+            self.statusBar().showMessage("この画像には位置情報(GPS)がありません", 4000)
+            return None
+        url = map_url(*gps)
+        QDesktopServices.openUrl(QUrl(url))
+        return url
+
+    # ================================================================ 探す
+    def open_search(self):
+        from .searchdialog import SearchDialog
+        self.search_dialog = SearchDialog(self, self.strip.folder)
+        self.search_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.search_dialog.destroyed.connect(lambda *_: setattr(self, "search_dialog", None))
+        self.search_dialog.show()
+        self.search_dialog.activateWindow()
+
+    # ================================================================ XMP
+    def _xmp_targets(self, paths) -> list[Path]:
+        return list(paths) if paths else (self.selected_paths() or list(self.strip.shown))
+
+    def export_xmp(self, paths: list[Path] | None = None, confirm: bool = True) -> dict | None:
+        """評価・色タグが付いている画像だけ、写真の XMP に書き出す。"""
+        from . import xmp
+        targets = [p for p in self._xmp_targets(paths)
+                   if self.labels.rating_of(p) or self.labels.color_of(p)]
+        if not targets:
+            QMessageBox.information(self, "XMP に書き出す", "評価・色タグが付いた画像がありません。")
+            return None
+        n_jpg = sum(1 for p in targets if p.suffix.lower() in xmp.JPEG_EXTS)
+        if confirm:
+            msg = (f"評価・色タグが付いた {len(targets)} 枚を、写真の XMP に書き出します。\n\n"
+                   f"・JPEG {n_jpg} 枚: ファイルの中の XMP だけを書き換えます(画質・EXIF・更新日時は変わりません)\n"
+                   f"・そのほか {len(targets) - n_jpg} 枚: 同じ名前の .xmp ファイルを横に置きます\n"
+                   "・既にある XMP の情報(Lightroom の現像設定など)は残し、評価と色だけを入れ替えます\n"
+                   "・オレンジは Lightroom に無いので「Yellow(黄)」として書きます\n\n実行しますか?")
+            if QMessageBox.question(self, "XMP に書き出す", msg) != QMessageBox.StandardButton.Yes:
+                return None
+        done = {"embedded": 0, "sidecar": 0}
+        failed = []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for p in targets:
+                try:
+                    done[xmp.write(p, self.labels.rating_of(p), self.labels.color_of(p))] += 1
+                except Exception as e:  # noqa: BLE001
+                    failed.append(f"{p.name}: {e}")
+        finally:
+            QApplication.restoreOverrideCursor()
+        msg = f"書き出しました: JPEG の中 {done['embedded']} 枚、.xmp ファイル {done['sidecar']} 枚"
+        if failed:
+            QMessageBox.warning(self, "書き出せなかった画像", msg + "\n\n" + "\n".join(failed[:10]))
+        else:
+            self.statusBar().showMessage(msg, 6000)
+        done["failed"] = len(failed)
+        return done
+
+    def import_xmp(self, paths: list[Path] | None = None) -> int:
+        """写真の XMP から評価・色タグを読み込む(XMP に無いものは今のまま)。戻り値: 読み込んだ枚数。"""
+        from . import xmp
+        targets = self._xmp_targets(paths)
+        by_rating: dict[int, list[Path]] = {}
+        by_color: dict[str, list[Path]] = {}
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for p in targets:
+                r, c = xmp.read(p)
+                if r:
+                    by_rating.setdefault(r, []).append(p)
+                if c:
+                    by_color.setdefault(c, []).append(p)
+        finally:
+            QApplication.restoreOverrideCursor()
+        for r, ps in by_rating.items():
+            self.labels.set_rating(ps, r)
+        for c, ps in by_color.items():
+            self.labels.set_color(ps, c)
+        n = len({p for ps in list(by_rating.values()) + list(by_color.values()) for p in ps})
+        self.statusBar().showMessage(f"{len(targets)} 枚を調べ、{n} 枚の評価・色タグを読み込みました", 6000)
+        return n
 
     def open_viewer_selected(self):
         pane = self.active or self.strip
@@ -1208,11 +1433,12 @@ class MainWindow(QMainWindow):
         return sorted(self.store.members(name), key=lambda p: natural_key(p.name))
 
     def export_pdf(self, scope: str = "", only_group: str | None = None):
+        from . import formats
         from .pdfdialog import PdfExportDialog
-        sel = self.selected_paths()
-        folder = list(self.strip.shown)
+        sel = formats.images_only(self.selected_paths())
+        folder = formats.images_only(self.strip.shown)
         ftitle = self.strip.folder.name if self.strip.folder else "フォルダ"
-        groups = [(g, self.store.color(g), self._group_order(g)) for g in self.store.groups]
+        groups = [(g, self.store.color(g), formats.images_only(self._group_order(g))) for g in self.store.groups]
         groups = [t for t in groups if t[2]]
         if not (sel or folder or groups):
             QMessageBox.information(self, "PDF に書き出し", "書き出す画像がありません。フォルダを開くか画像を選択してください。")
@@ -1278,6 +1504,9 @@ class MainWindow(QMainWindow):
         if not in_card:
             m.addAction(self.act("delete").icon(), "ごみ箱へ移動", self.do_delete)
         m.addSeparator()
+        from .photoextras import gps_of
+        if gps_of(sel[0]):
+            m.addAction(svg_icon("external"), "撮影場所を地図で開く", lambda: self.open_map(sel[0]))
         m.addAction("エクスプローラーで表示", self.reveal)
         m.addAction("既定のアプリで開く", self.open_external)
         om = m.addMenu(svg_icon("launch"), "ほかのアプリで開く")
@@ -1288,7 +1517,8 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 並べて比べる・ふるい分け
     def compare_selected(self, paths: list[Path] | None = None):
-        sel = paths or self.selected_paths()
+        from . import formats
+        sel = formats.images_only(paths or self.selected_paths())
         if not 2 <= len(sel) <= 4:
             QMessageBox.information(self, "並べて比べる", "比べる画像を 2〜4 枚選んでください。\n(Ctrl / Shift を押しながらクリック)")
             return
@@ -1300,8 +1530,9 @@ class MainWindow(QMainWindow):
         self.compare_dialog.activateWindow()
 
     def start_cull(self):
+        from . import formats
         pane = self.active or self.strip
-        files = list(pane.shown)
+        files = formats.images_only(pane.shown)
         if not files:
             QMessageBox.information(self, "ふるい分け", "一覧に画像がありません。")
             return
@@ -1320,9 +1551,11 @@ class MainWindow(QMainWindow):
 
     # ================================================================ クリップボード
     def copy_image(self):
+        from . import formats
         sel = self.selected_paths()
-        if not sel:
+        if not formats.images_only(sel):
             return
+        sel = formats.images_only(sel) + [p for p in sel if formats.is_video(p)]
         from PySide6.QtCore import QMimeData
         md = QMimeData()
         try:
@@ -1445,7 +1678,9 @@ class MainWindow(QMainWindow):
 
     # ================================================================ ドラッグ&ドロップ / 終了
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls():
+        from .panes import PATHS_MIME
+        # アプリ内の一覧から掴んだもの(ファイルとしても渡している)は、ここで開き直さない
+        if e.mimeData().hasUrls() and not e.mimeData().hasFormat(PATHS_MIME):
             e.acceptProposedAction()
 
     def dropEvent(self, e):

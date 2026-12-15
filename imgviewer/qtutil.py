@@ -46,7 +46,11 @@ class ThumbTask(QRunnable):
 
     def run(self):
         try:
-            img = load_qimage(self.path, THUMB_SIZE)
+            if formats.is_video(self.path):
+                from .video import placeholder
+                img = placeholder(THUMB_SIZE, self.path.suffix)
+            else:
+                img = load_qimage(self.path, THUMB_SIZE)
         except Exception:
             img = QImage()
         try:

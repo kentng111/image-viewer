@@ -35,6 +35,34 @@ def is_image(path: Path) -> bool:
     return path.suffix.lower() in IMAGE_EXTS
 
 
+# 一覧に出して再生できる動画
+VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".mts", ".m2ts", ".3gp", ".mpg", ".mpeg"}
+ANIM_EXTS = {".gif", ".webp"}        # アニメーションのことがある画像
+
+
+def is_video(path: Path) -> bool:
+    return path.suffix.lower() in VIDEO_EXTS
+
+
+def images_only(paths) -> list[Path]:
+    return [p for p in paths if not is_video(Path(p))]
+
+
+def list_media(folder: Path, videos: bool = True) -> list[Path]:
+    """フォルダ直下の画像(と動画)。"""
+    if not videos:
+        return list_images(folder)
+    out = []
+    try:
+        for p in folder.iterdir():
+            if p.is_file() and (is_image(p) or is_video(p)):
+                out.append(p)
+    except OSError:
+        pass
+    out.sort(key=lambda p: natural_key(p.name))
+    return out
+
+
 def list_images(folder: Path) -> list[Path]:
     """フォルダ直下の画像ファイルを返す(サブフォルダは含めない)。"""
     out = []

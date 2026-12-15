@@ -12,6 +12,8 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | `groupboard.py` / `groups.py` | グループのカード画面 / グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`) |
 | `labels.py` / `label_widgets.py` | 色タグ・星の保存(`labels.json`、`MainWindow.labels`)/ 情報欄の星・色をクリックする欄。一覧の描画・絞り込みは `panes.py`(`_compose`・`set_filter`) |
 | `dialogs.py` / `rename.py` / `ops.py` | 一括リネーム・編集パネル / 名前の組み立て / 画像の編集・メタデータ |
+| `video.py` / `searchdialog.py` | 動画のサムネイル(`FrameGrabber`、QtMultimedia を初めて動画が来たときに読む)・再生(`VideoPanel`)/ フォルダをまたいだ検索(別スレッド) |
+| `xmp.py` / `photoextras.py` | 評価・色タグの XMP(JPEG の APP1 だけ書き換え、ほかは .xmp。オレンジ⇔Yellow)/ GPS・地図の URL・色の分布 |
 | `sidebyside.py` / `cull.py` | 並べて比べる(ズームは「全体表示に対する倍率」と「画像に対する中心の割合」で連動)/ ふるい分け |
 | `shotinfo.py` / `editpresets.py` | 撮影日・カメラ(EXIF、更新時刻ごとにキャッシュ)/ 一括編集の設定(見た目・メタ・保存方法。古い形式も読む) |
 | `slideshow.py` | スライドショー(全画面。間隔は設定 `slideshow_interval`) |
@@ -48,6 +50,8 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 - ダイアログのアイコン付きボタンは `setAutoDefault(False)`(フォーカスで青い主ボタンにならないように)。
 - テストは画面を出さない(`QT_QPA_PLATFORM=offscreen`)。テスト中は起動時の更新確認をしない(`IMGVIEWER_INI` があれば止める)。
 - exe を作り直す前に ImageViewer.exe が起動していないか確認する。
+- 動画は `formats.is_video`。画像だけを使う機能(編集・PDF・スライドショー・ふるい分け・比べる)は `formats.images_only` で外す。
+  動画再生のため `ImageViewer.spec` で QtMultimedia を外さない(配布物が約 20MB 増える)。
 
 ## テスト
 
@@ -61,4 +65,5 @@ python tests/test_windows.py   # 右クリック登録(テスト用の場所)・
 python tests/test_labels.py    # 色タグ・評価・絞り込み
 python tests/test_stage4.py    # スライドショー・似た画像探し・フォルダの自動更新
 python tests/test_v060.py      # 比べる・ふるい分け・撮影日・クリップボード・設定の一括編集・ほかのアプリで開く
+python tests/test_v070.py      # 外へのドラッグ・地図・色の分布・XMP・検索・動画と GIF(動画は tests/avi_writer.py で作る)
 ```

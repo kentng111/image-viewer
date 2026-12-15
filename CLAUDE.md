@@ -15,6 +15,8 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | `icons.py` | 線画の SVG アイコン(`svg_icon(name)`、`themed(widget, name)` でテーマ色に追従) |
 | `theme.py` / `settings_dialog.py` / `appsettings.py` | 外観・設定。設定は QSettings(`IMGVIEWER_INI` でテスト用 INI に切り替え) |
 | `shortcut_dialog.py` | ショートカット一覧(F1)。アクションのキー + 固定のキー `FIXED_KEYS`。キーを足したらここにも書く |
+| `single_instance.py` | 二重起動防止(QLocalServer。名前はユーザーごと + 環境変数 `IMGVIEWER_INSTANCE`)。`main.py` が送る/待ち受ける → `MainWindow.receive_paths` |
+| `shell_integration.py` | 右クリック「Image Viewer で開く」の登録(HKCU\Software\Classes の Directory / Directory\Background / SystemFileAssociations\image)。設定の「Windows 連携」タブ |
 | `updater.py` / `update_dialog.py` | 自動更新(k_pdf-viewer から移植)。下の「バージョンと配布」 |
 
 ## バージョンと配布(他の PC への更新)
@@ -34,6 +36,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 
 - `.bat` は CRLF(`.gitattributes` で固定)、`.ps1` は ASCII のみ。
 - ボタンは記号(▾ ◀ ＋ など)ではなく `themed(ボタン, アイコン名, "text"/"muted", 大きさ)` で線のアイコンを付ける(テーマ色に追従)。青い主ボタンにはアイコンを付けない。
+- テストでは本物のレジストリ(`Software\Classes`)に書かない(`SettingsDialog.SHELL_ROOT` / `classes_root` にテスト用の場所)。二重起動のテストは `IMGVIEWER_INSTANCE` で名前を分ける。
 - テストは画面を出さない(`QT_QPA_PLATFORM=offscreen`)。テスト中は起動時の更新確認をしない(`IMGVIEWER_INI` があれば止める)。
 - exe を作り直す前に ImageViewer.exe が起動していないか確認する。
 
@@ -44,4 +47,6 @@ python tests/test_core.py      # 編集・メタデータ・リネーム
 python tests/test_pdf.py       # PDF 書き出し
 python tests/test_gui.py       # GUI スモークテスト(offscreen)
 python tests/test_updater.py   # 自動更新(ネットワークなし)
+python tests/test_ui.py        # アイコン・説明・ショートカット一覧
+python tests/test_windows.py   # 右クリック登録(テスト用の場所)・二重起動
 ```

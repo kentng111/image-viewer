@@ -1161,13 +1161,28 @@ class MainWindow(QMainWindow):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        urls = [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
-        if not urls:
-            return
-        p = urls[0]
-        self.strip.add_tab(p if p.is_dir() else p.parent)
-        if p.is_file():
-            self.strip.select([p])
+        urls = [str(Path(u.toLocalFile())) for u in e.mimeData().urls() if u.isLocalFile()]
+        if urls:
+            self.open_paths(urls[:1])
+
+    def open_paths(self, paths: list[str]):
+        """フォルダはタブで開き、画像はそのフォルダのタブで選ぶ(既に開いていればそのタブへ)。"""
+        for s in paths:
+            p = Path(s)
+            if not p.exists():
+                continue
+            self.strip.add_tab(p if p.is_dir() else p.parent)
+            if p.is_file():
+                self.strip.select([p])
+
+    def receive_paths(self, paths: list[str]):
+        """2回目の起動から届いたパスを開き、ウィンドウを前に出す。"""
+        self.open_paths(paths)
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())

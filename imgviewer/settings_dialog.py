@@ -125,6 +125,9 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._tab_view(), "表示")
         self.tb_editor = ToolbarEditor(registry, prefs.toolbar_items)
         tabs.addTab(self.tb_editor, "ツールバー")
+        self.qsettings = getattr(parent, "settings", None)
+        if self.qsettings is not None:
+            tabs.addTab(self._tab_windows(), "Windows 連携")
         tabs.setCurrentIndex(start_tab)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Apply
@@ -247,6 +250,81 @@ class SettingsDialog(QDialog):
         lay.addWidget(g3)
         lay.addStretch(1)
         return w
+
+    # ---------------------------------------------------------------- Windows 連携
+    SHELL_ROOT = None        # テストで別の登録場所に差し替える(None = 本物の Software\Classes)
+
+    def _shell_root(self) -> str:
+        from . import shell_integration as si
+        return self.SHELL_ROOT or si.CLASSES
+
+    def _tab_windows(self) -> QWidget:
+        from . import single_instance
+        from .icons import themed
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        g = QGroupBox("エクスプローラーの右クリック")
+        gl = QVBoxLayout(g)
+        note = QLabel("フォルダ・フォルダの中の空き場所・画像ファイルを右クリックしたときに「Image Viewer で開く」を出します。\n"
+                      "Windows 11 では「その他のオプションを確認」(Shift+右クリック)の中に出ます。"
+                      "このユーザーだけの設定で、管理者権限はいりません。")
+        note.setWordWrap(True)
+        note.setObjectName("muted")
+        gl.addWidget(note)
+        self.shell_state = QLabel()
+        gl.addWidget(self.shell_state)
+        row = QHBoxLayout()
+        self.b_shell_reg = QPushButton("登録する")
+        self.b_shell_unreg = QPushButton("解除する")
+        themed(self.b_shell_reg, "plus", "text", 15)
+        themed(self.b_shell_unreg, "x", "text", 15)
+        self.b_shell_reg.clicked.connect(self._shell_register)
+        self.b_shell_unreg.clicked.connect(self._shell_unregister)
+        row.addWidget(self.b_shell_reg)
+        row.addWidget(self.b_shell_unreg)
+        row.addStretch(1)
+        gl.addLayout(row)
+        lay.addWidget(g)
+
+        g2 = QGroupBox("起動")
+        gl2 = QVBoxLayout(g2)
+        self.single = QCheckBox("すでに起動していれば、そのウィンドウの新しいタブで開く(二重に起動しない)")
+        self.single.setChecked(single_instance.enabled(self.qsettings))
+        self.single.toggled.connect(
+            lambda on: self.qsettings.setValue("single_instance", "true" if on else "false"))
+        gl2.addWidget(self.single)
+        n2 = QLabel("次に起動したときから効きます。")
+        n2.setObjectName("muted")
+        gl2.addWidget(n2)
+        lay.addWidget(g2)
+        lay.addStretch(1)
+        self._shell_refresh()
+        return w
+
+    def _shell_refresh(self, msg: str = ""):
+        from . import shell_integration as si
+        root = self._shell_root()
+        if si.is_registered(root):
+            state = "登録されています。"
+        elif si.is_partly_registered(root):
+            state = "別の場所のアプリで登録されています(「登録する」でこのアプリに直せます)。"
+        else:
+            state = "登録されていません。"
+        self.shell_state.setText((msg + "  " if msg else "") + "今の状態: " + state)
+        self.b_shell_unreg.setEnabled(si.is_partly_registered(root))
+
+    def _shell_register(self):
+        from . import shell_integration as si
+        try:
+            si.register(self._shell_root())
+            self._shell_refresh("登録しました。")
+        except OSError as e:
+            self._shell_refresh(f"登録できませんでした: {e}")
+
+    def _shell_unregister(self):
+        from . import shell_integration as si
+        si.unregister(self._shell_root())
+        self._shell_refresh("解除しました。")
 
     def result_prefs(self) -> Prefs:
         p = self.prefs

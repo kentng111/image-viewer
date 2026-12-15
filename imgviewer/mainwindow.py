@@ -325,6 +325,12 @@ class MainWindow(QMainWindow):
           "スライドショー(一覧に見えている画像を、選んでいる画像から全画面で)")
         d("find_similar", "似た画像・同じ画像を探す…", "similar", self.find_similar, "Ctrl+D",
           "似た画像・同じ画像を探す(今のフォルダ)")
+        d("compare", "並べて比べる", "compare", self.compare_selected, "Ctrl+K",
+          "選んだ 2〜4 枚を並べて比べる(ズーム・位置が連動)")
+        d("cull", "ふるい分け", "cull", self.start_cull, "Ctrl+J",
+          "ふるい分け(1枚ずつ「残す / 不要」を付けて、最後にまとめて片付ける)")
+        d("copy_image", "画像をクリップボードにコピー", "clipboard", self.copy_image, "Ctrl+Shift+C",
+          "画像をクリップボードにコピー(メールや資料に貼れる。エクスプローラーに貼るとファイルのコピー)")
         d("check_update", "更新を確認…", "refresh", self.show_update, None, "GitHub に新しいバージョンがあるか確認")
         d("about", "バージョン情報", "info", self.show_about)
         d("toggle_strip", "下部の画像一覧を隠す/表示", "down", self.toggle_strip, "Ctrl+B")
@@ -387,7 +393,8 @@ class MainWindow(QMainWindow):
         f.addSeparator()
         f.addAction("終了", self.close)
         e = mb.addMenu("編集(&E)")
-        for i in ("rename", "undo", None, "move", "copy", "delete", None, "select_all", None, "find_similar"):
+        for i in ("rename", "undo", None, "move", "copy", "delete", None, "copy_image", "select_all", None,
+                  "find_similar"):
             e.addAction(A(i)) if i else e.addSeparator()
         lm = mb.addMenu("ラベル(&L)")
         self._fill_label_menu(lm)
@@ -395,7 +402,7 @@ class MainWindow(QMainWindow):
         for i in ("group_new", "group_add", "group_remove", None, "auto_group", "create_folders"):
             g.addAction(A(i)) if i else g.addSeparator()
         v = mb.addMenu("表示(&V)")
-        for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", None, "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
+        for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", "compare", "cull", None, "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
             v.addAction(A(i)) if i else v.addSeparator()
         h = mb.addMenu("ヘルプ(&H)")
         h.addAction(A("shortcuts"))
@@ -1246,6 +1253,9 @@ class MainWindow(QMainWindow):
             m.exec(pos)
             return
         m.addAction("拡大ビューアで開く", self.open_viewer_selected)
+        if 2 <= len(sel) <= 4:
+            m.addAction(self.act("compare"))
+        m.addAction(self.act("cull"))
         m.addSeparator()
         in_card = pane.kind == "card"
         gm = m.addMenu(self.act("group_add").icon(), "別のグループへ" if in_card else "グループに追加")
@@ -1260,6 +1270,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.act("rename"))
         m.addAction("編集タブで編集", lambda: self.tabbar.setCurrentIndex(TAB_EDIT))
+        pm = m.addMenu(self.act("edit").icon(), "保存した設定で一括編集")
+        self._fill_preset_menu(pm)
         m.addAction(self.act("move"))
         m.addAction(self.act("copy"))
         m.addAction(self.act("export_pdf").icon(), "選択した画像を PDF に書き出し…", lambda: self.export_pdf("selection"))
@@ -1268,8 +1280,150 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("エクスプローラーで表示", self.reveal)
         m.addAction("既定のアプリで開く", self.open_external)
+        om = m.addMenu(svg_icon("launch"), "ほかのアプリで開く")
+        self._fill_open_with_menu(om)
+        m.addAction(self.act("copy_image"))
         m.addAction("パスをコピー", self.copy_path)
         m.exec(pos)
+
+    # ================================================================ 並べて比べる・ふるい分け
+    def compare_selected(self, paths: list[Path] | None = None):
+        sel = paths or self.selected_paths()
+        if not 2 <= len(sel) <= 4:
+            QMessageBox.information(self, "並べて比べる", "比べる画像を 2〜4 枚選んでください。\n(Ctrl / Shift を押しながらクリック)")
+            return
+        from .sidebyside import CompareDialog
+        self.compare_dialog = CompareDialog(sel, self)
+        self.compare_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.compare_dialog.destroyed.connect(lambda *_: setattr(self, "compare_dialog", None))
+        self.compare_dialog.show()
+        self.compare_dialog.activateWindow()
+
+    def start_cull(self):
+        pane = self.active or self.strip
+        files = list(pane.shown)
+        if not files:
+            QMessageBox.information(self, "ふるい分け", "一覧に画像がありません。")
+            return
+        sel = pane.selected_paths()
+        start = files.index(sel[0]) if sel and sel[0] in files else 0
+        from .cull import CullDialog
+        self.cull_dialog = CullDialog(self, files, start)
+        self.cull_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.cull_dialog.destroyed.connect(lambda *_: setattr(self, "cull_dialog", None))
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            self.cull_dialog.show()
+        else:
+            self.cull_dialog.showMaximized()
+        self.cull_dialog.activateWindow()
+        self.cull_dialog.raise_()
+
+    # ================================================================ クリップボード
+    def copy_image(self):
+        sel = self.selected_paths()
+        if not sel:
+            return
+        from PySide6.QtCore import QMimeData
+        md = QMimeData()
+        try:
+            md.setImageData(load_qimage(sel[0], 8000))
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "コピーできません", f"{sel[0].name}\n{e}")
+            return
+        md.setUrls([QUrl.fromLocalFile(str(p)) for p in sel])     # エクスプローラーに貼るとファイルのコピー
+        QApplication.clipboard().setMimeData(md)
+        self.statusBar().showMessage(
+            f"{sel[0].name} をクリップボードにコピーしました" + (f"(ファイルは {len(sel)} 件)" if len(sel) > 1 else ""), 4000)
+
+    # ================================================================ 保存した設定で一括編集
+    def _fill_preset_menu(self, m: QMenu):
+        from .editpresets import load_all
+        presets = load_all(self.settings)
+        if not presets:
+            a = m.addAction("(編集タブの「プリセット」で保存すると、ここに出ます)")
+            a.setEnabled(False)
+            return
+        for name in presets:
+            m.addAction(name, lambda n=name: self.run_preset(n))
+
+    def run_preset(self, name: str, paths: list[Path] | None = None):
+        from .dialogs import run_batch
+        from .editpresets import describe, load_all, to_params
+        from .ops import OutputParams
+        d = load_all(self.settings).get(name)
+        sel = paths or self.selected_paths()
+        if not d or not sel:
+            return None
+        edit, meta, out = to_params(d)
+        out = out or OutputParams()
+        text = f"{len(sel)} 枚に「{name}」を実行します。\n\n{describe(d)}"
+        results = run_batch(self, sel, edit, meta, out, confirm_text=text)
+        if results is not None:
+            self._edit_applied(results)
+        return results
+
+    # ================================================================ ほかのアプリで開く
+    def open_with_apps(self) -> list[dict]:
+        try:
+            v = json.loads(self.settings.value("open_with_apps", "[]") or "[]")
+        except (ValueError, TypeError):
+            return []
+        return [a for a in v if isinstance(a, dict) and a.get("path")]
+
+    def set_open_with_apps(self, apps: list[dict]):
+        self.settings.setValue("open_with_apps", json.dumps(apps, ensure_ascii=False))
+
+    def _fill_open_with_menu(self, m: QMenu):
+        apps = self.open_with_apps()
+        from PySide6.QtWidgets import QFileIconProvider
+        from PySide6.QtCore import QFileInfo
+        prov = QFileIconProvider()
+        for i, a in enumerate(apps):
+            m.addAction(prov.icon(QFileInfo(a["path"])), a.get("name") or Path(a["path"]).stem,
+                        lambda i=i: self.open_with(i))
+        if apps:
+            m.addSeparator()
+        m.addAction(svg_icon("plus"), "アプリを追加…", self.add_open_with)
+        if apps:
+            rm = m.addMenu(svg_icon("x"), "一覧から外す")
+            for i, a in enumerate(apps):
+                rm.addAction(a.get("name") or Path(a["path"]).stem, lambda i=i: self.remove_open_with(i))
+
+    def add_open_with(self, path: str | None = None, name: str | None = None):
+        if path is None:
+            path, _f = QFileDialog.getOpenFileName(self, "開くのに使うアプリを選ぶ", os.environ.get("ProgramFiles", ""),
+                                                   "アプリ (*.exe *.bat *.cmd);;すべて (*.*)")
+            if not path:
+                return
+        if name is None:
+            from PySide6.QtWidgets import QInputDialog
+            name, ok = QInputDialog.getText(self, "表示名", "メニューに出す名前:", text=Path(path).stem)
+            if not ok:
+                return
+        apps = [a for a in self.open_with_apps() if os.path.normcase(a["path"]) != os.path.normcase(path)]
+        apps.append({"name": (name or Path(path).stem).strip(), "path": path})
+        self.set_open_with_apps(apps)
+
+    def remove_open_with(self, i: int):
+        apps = self.open_with_apps()
+        if 0 <= i < len(apps):
+            apps.pop(i)
+            self.set_open_with_apps(apps)
+
+    def open_with(self, i: int, paths: list[Path] | None = None):
+        apps = self.open_with_apps()
+        sel = paths or self.selected_paths()
+        if not (0 <= i < len(apps)) or not sel:
+            return None
+        exe = apps[i]["path"]
+        if not Path(exe).exists():
+            QMessageBox.warning(self, "アプリが見つかりません", f"{exe}\n\n「一覧から外す」で消して、追加し直してください。")
+            return None
+        try:
+            return subprocess.Popen([exe, *[str(p) for p in sel]], cwd=str(Path(exe).parent))
+        except OSError as e:
+            QMessageBox.warning(self, "開けませんでした", f"{apps[i].get('name')}\n{e}")
+            return None
 
     def reveal(self):
         sel = self.selected_paths()

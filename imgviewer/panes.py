@@ -19,7 +19,8 @@ from .icons import svg_icon
 from .qtutil import THUMB_SIZE, ThumbSignals, ThumbTask
 
 SORTS = (("名前", "name"), ("名前(逆)", "name_r"), ("更新日(新しい順)", "mtime_r"), ("更新日(古い順)", "mtime"),
-         ("サイズ(大きい順)", "size_r"), ("拡張子", "ext"), ("グループ順", "group"), ("評価(高い順)", "rating_r"))
+         ("サイズ(大きい順)", "size_r"), ("拡張子", "ext"), ("グループ順", "group"), ("評価(高い順)", "rating_r"),
+         ("撮影日(新しい順)", "shot_r"), ("撮影日(古い順)", "shot"))
 MAX_CACHE = 1500
 
 
@@ -285,11 +286,13 @@ class ThumbPane(QWidget):
         self.f_colors: set[str] = set()      # 色の絞り込み("none" = 色なし)。空 = 条件なし
         self.f_min_rating = 0                # この星の数以上
         self.f_unrated = False               # 評価なしだけ
+        self.f_months: set[str] = set()      # 撮影した月("2026-08" / "日付なし")
+        self.f_cameras: set[str] = set()     # カメラ名("不明" = 情報なし)
         self.b_filter = QToolButton()
         self.b_filter.setAutoRaise(True)
         self.b_filter.setCheckable(True)
         self.b_filter.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.b_filter.setToolTip("色タグ・評価で絞り込み")
+        self.b_filter.setToolTip("色タグ・評価・撮影日・カメラで絞り込み")
         from .icons import themed
         themed(self.b_filter, "filter", "muted", 16)
         self.filter_menu = QMenu(self.b_filter)
@@ -563,6 +566,14 @@ class ThumbPane(QWidget):
             return sorted(files, key=lambda p: st[p].st_size, reverse=True)
         if k == "ext":
             return sorted(files, key=lambda p: (p.suffix.lower(), nk(p.name)))
+        if k in ("shot", "shot_r"):
+            # 撮影日が無いものは更新日時で代わりに並べる
+            from .shotinfo import info
+
+            def when(p):
+                d, _c = info(p, st[p].st_mtime_ns if p in st else None)
+                return d.timestamp() if d else (st[p].st_mtime if p in st else 0)
+            return sorted(files, key=lambda p: (when(p), nk(p.name)), reverse=(k == "shot_r"))
         if k == "rating_r" and self._labels() is not None:
             lab = self._labels()
             return sorted(files, key=lambda p: (-lab.rating_of(p), nk(p.name)))
@@ -584,6 +595,17 @@ class ThumbPane(QWidget):
         lab = self._labels()
         if lab is not None and self.filter_active():
             files = [p for p in files if lab.matches(p, self.f_colors, self.f_min_rating, self.f_unrated)]
+        if self.f_months or self.f_cameras:
+            from .shotinfo import camera_key, info, month_key
+            keep = []
+            for p in files:
+                d, c = info(p, self.st[p].st_mtime_ns if p in self.st else None)
+                if self.f_months and month_key(d) not in self.f_months:
+                    continue
+                if self.f_cameras and camera_key(c) not in self.f_cameras:
+                    continue
+                keep.append(p)
+            files = keep
         self._sync_filter_button()
         self.shown = self._sorted(files)
         self.list.blockSignals(True)
@@ -718,9 +740,14 @@ class ThumbPane(QWidget):
             pass  # 破棄済み
 
     def filter_active(self) -> bool:
-        return bool(self.f_colors) or self.f_min_rating > 0 or self.f_unrated
+        return (bool(self.f_colors) or self.f_min_rating > 0 or self.f_unrated
+                or bool(self.f_months) or bool(self.f_cameras))
 
-    def set_filter(self, colors=None, min_rating=None, unrated=None):
+    def set_filter(self, colors=None, min_rating=None, unrated=None, months=None, cameras=None):
+        if months is not None:
+            self.f_months = set(months)
+        if cameras is not None:
+            self.f_cameras = set(cameras)
         if colors is not None:
             self.f_colors = set(colors)
         if min_rating is not None:
@@ -745,7 +772,12 @@ class ThumbPane(QWidget):
             parts.append(f"★{self.f_min_rating} 以上")
         if self.f_unrated:
             parts.append("評価なし")
-        self.b_filter.setToolTip("色タグ・評価で絞り込み" + (f"(今: {'、'.join(parts)})" if parts else ""))
+        if self.f_months:
+            parts.append("撮影: " + "・".join(sorted(self.f_months)))
+        if self.f_cameras:
+            parts.append("カメラ: " + "・".join(sorted(self.f_cameras)))
+        self.b_filter.setToolTip("色タグ・評価・撮影日・カメラで絞り込み"
+                                 + (f"(今: {'、'.join(parts)})" if parts else ""))
 
     def _fill_filter_menu(self):
         from .labels import COLOR_HEX, COLORS
@@ -776,8 +808,46 @@ class ThumbPane(QWidget):
         a.setChecked(self.f_unrated)
         a.triggered.connect(lambda _c=False: self.set_filter(unrated=True))
         m.addSeparator()
-        clr = m.addAction("絞り込みを解除", lambda: self.set_filter(colors=set(), min_rating=0, unrated=False))
+        self._fill_shot_menus(m)
+        m.addSeparator()
+        clr = m.addAction("絞り込みを解除", lambda: self.set_filter(colors=set(), min_rating=0, unrated=False,
+                                                                 months=set(), cameras=set()))
         clr.setEnabled(self.filter_active())
+
+    def shot_values(self) -> tuple[dict[str, int], dict[str, int]]:
+        """今のフォルダにある 撮影した月 / カメラ と、それぞれの枚数。"""
+        from .shotinfo import camera_key, info, month_key
+        months: dict[str, int] = {}
+        cams: dict[str, int] = {}
+        for p in self.paths:
+            d, c = info(p, self.st[p].st_mtime_ns if p in self.st else None)
+            months[month_key(d)] = months.get(month_key(d), 0) + 1
+            cams[camera_key(c)] = cams.get(camera_key(c), 0) + 1
+        return months, cams
+
+    def _fill_shot_menus(self, m: QMenu):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            months, cams = self.shot_values()
+        finally:
+            QApplication.restoreOverrideCursor()
+        from .shotinfo import NO_CAMERA, NO_DATE
+        mm = m.addMenu("撮影した月" + (f"({len(self.f_months)})" if self.f_months else ""))
+        for key in sorted(months, key=lambda k: (k == NO_DATE, k), reverse=False):
+            a = mm.addAction(f"{key}  ({months[key]})")
+            a.setCheckable(True)
+            a.setChecked(key in self.f_months)
+            a.toggled.connect(lambda on, k=key: self.set_filter(
+                months=(self.f_months | {k}) if on else (self.f_months - {k})))
+        mm.setEnabled(bool(months))
+        cm = m.addMenu("カメラ" + (f"({len(self.f_cameras)})" if self.f_cameras else ""))
+        for key in sorted(cams, key=lambda k: (k == NO_CAMERA, k.lower())):
+            a = cm.addAction(f"{key}  ({cams[key]})")
+            a.setCheckable(True)
+            a.setChecked(key in self.f_cameras)
+            a.toggled.connect(lambda on, k=key: self.set_filter(
+                cameras=(self.f_cameras | {k}) if on else (self.f_cameras - {k})))
+        cm.setEnabled(bool(cams))
 
     # ---- 選択
     def selected_paths(self) -> list[Path]:
@@ -929,7 +999,14 @@ class FolderTree(QListWidget):
         self._sig.done.connect(self._fill)
         self._fill([])
         import threading
-        threading.Thread(target=lambda: self._sig.done.emit(self._collect()), daemon=True).start()
+        threading.Thread(target=self._collect_and_send, daemon=True).start()
+
+    def _collect_and_send(self):
+        paths = self._collect()
+        try:
+            self._sig.done.emit(paths)
+        except RuntimeError:
+            pass  # 調べ終わる前にウィンドウが閉じられた
 
     @staticmethod
     def _collect() -> list:

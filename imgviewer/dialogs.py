@@ -711,10 +711,8 @@ class EditPanel(QWidget):
 
     # ---- プリセット
     def _presets(self) -> dict:
-        try:
-            return json.loads(app_settings().value("edit_presets", "{}"))
-        except (ValueError, TypeError):
-            return {}
+        from .editpresets import load_all
+        return load_all(app_settings())
 
     def _reload_presets(self):
         self.preset_box.blockSignals(True)
@@ -725,13 +723,16 @@ class EditPanel(QWidget):
         self.preset_box.blockSignals(False)
 
     def _save_preset(self):
-        name, ok = QInputDialog.getText(self, "プリセット保存", "プリセット名:")
+        name, ok = QInputDialog.getText(
+            self, "プリセット保存",
+            "プリセット名(見た目・メタデータ・保存方法をまとめて保存します。撮影日時の書き換えは含みません):")
         name = name.strip()
         if not ok or not name:
             return
+        from .editpresets import make, save_all
         d = self._presets()
-        d[name] = asdict(self.edit_params())
-        app_settings().setValue("edit_presets", json.dumps(d, ensure_ascii=False))
+        d[name] = make(self.edit_params(), self.meta_params(), self.out_params())
+        save_all(app_settings(), d)
         self._reload_presets()
         self.preset_box.setCurrentIndex(self.preset_box.findData(name))
 
@@ -739,16 +740,39 @@ class EditPanel(QWidget):
         name = self.preset_box.currentData()
         if not name:
             return
+        from .editpresets import save_all
         d = self._presets()
         d.pop(name, None)
-        app_settings().setValue("edit_presets", json.dumps(d, ensure_ascii=False))
+        save_all(app_settings(), d)
         self._reload_presets()
 
     def _apply_preset(self):
         name = self.preset_box.currentData()
         d = self._presets().get(name) if name else None
         if d:
-            self._set_params(EditParams(**{k: v for k, v in d.items() if k in EditParams.__dataclass_fields__}))
+            from .editpresets import to_params
+            edit, meta, out = to_params(d)
+            self._set_params(edit)
+            if "meta" in d:
+                self._set_meta(meta)
+            if out is not None:
+                self._set_out(out)
+
+    def _set_meta(self, m):
+        self.m_strip.setChecked(m.strip_all)
+        self.m_gps.setChecked(m.remove_gps)
+        for key, (cb, le) in self.m_fields.items():
+            v = getattr(m, key)
+            cb.setChecked(v is not None)
+            le.setText(v or "")
+
+    def _set_out(self, o):
+        {"overwrite": self.o_over, "folder": self.o_folder}.get(o.mode, self.o_suffix).setChecked(True)
+        self.o_suffix_t.setText(o.suffix)
+        self.o_folder_t.setText(o.folder_name)
+        self.o_backup.setChecked(o.backup)
+        self.o_conv.setCurrentIndex(max(0, self.o_conv.findData(o.convert_to)))
+        self.o_q.setValue(o.quality)
 
     def _set_params(self, p: EditParams):
         for k, sl in self.sl.items():
@@ -764,43 +788,56 @@ class EditPanel(QWidget):
     # ---- 実行
     def _run(self):
         edit, meta, out = self.edit_params(), self.meta_params(), self.out_params()
-        if edit.is_identity() and meta.is_noop() and out.convert_to is None:
-            QMessageBox.information(self, "編集なし", "変更内容が設定されていません。")
-            return
-        if out.mode == "overwrite":
-            msg = f"{len(self.files)} 件の元ファイルを上書きします。" + \
-                  ("\n(_backup フォルダに元ファイルを退避します)" if out.backup else
-                   "\n【バックアップなし】元に戻せません。")
-            if QMessageBox.question(self, "上書きの確認", msg + "\n\n実行しますか?") != QMessageBox.StandardButton.Yes:
-                return
-        prog = QProgressDialog("処理中…", "中止", 0, len(self.files), self)
-        prog.setWindowModality(Qt.WindowModality.WindowModal)
-        prog.setMinimumDuration(0)
-        prog.setValue(0)
-        worker = _BatchWorker(self.files, edit, meta, out)
-        self._worker = worker
-        worker.progress.connect(prog.setValue)
-        prog.canceled.connect(lambda: setattr(worker, "cancel", True))
-        loop_done = []
-        worker.finished_all.connect(lambda r: loop_done.append(r))
-        worker.start()
-        while worker.isRunning():
-            QApplication.processEvents()
-            worker.wait(20)
+        results = run_batch(self, self.files, edit, meta, out)
+        if results is not None:
+            self.results = results
+            self.applied.emit(self.results)
+
+
+def run_batch(parent, files, edit, meta, out, confirm_text: str | None = None):
+    """一括編集を進み具合つきで実行し、結果をまとめて知らせる。やめたときは None。
+
+    confirm_text を渡すと、実行前に必ず確認する(右クリックのプリセット実行用)。"""
+    if edit.is_identity() and meta.is_noop() and out.convert_to is None:
+        QMessageBox.information(parent, "編集なし", "変更内容が設定されていません。")
+        return None
+    if confirm_text and out.mode != "overwrite":
+        if QMessageBox.question(parent, "一括編集の確認", confirm_text + "\n\n実行しますか?"
+                                ) != QMessageBox.StandardButton.Yes:
+            return None
+    if out.mode == "overwrite":
+        msg = (confirm_text + "\n\n" if confirm_text else "") + f"{len(files)} 件の元ファイルを上書きします。" + \
+              ("\n(_backup フォルダに元ファイルを退避します)" if out.backup else
+               "\n【バックアップなし】元に戻せません。")
+        if QMessageBox.question(parent, "上書きの確認", msg + "\n\n実行しますか?") != QMessageBox.StandardButton.Yes:
+            return None
+    prog = QProgressDialog("処理中…", "中止", 0, len(files), parent)
+    prog.setWindowModality(Qt.WindowModality.WindowModal)
+    prog.setMinimumDuration(0)
+    prog.setValue(0)
+    worker = _BatchWorker(files, edit, meta, out)
+    worker.progress.connect(prog.setValue)
+    prog.canceled.connect(lambda: setattr(worker, "cancel", True))
+    loop_done = []
+    worker.finished_all.connect(lambda r: loop_done.append(r))
+    worker.start()
+    while worker.isRunning():
         QApplication.processEvents()
-        prog.close()
-        self.results = loop_done[0] if loop_done else []
-        bad = [r for r in self.results if not r.ok]
-        notes = [r for r in self.results if r.ok and r.message]
-        msg = f"{len(self.results) - len(bad)} 件を保存しました。"
-        if worker.cancel:
-            msg += "\n(途中で中止されました)"
-        if bad:
-            msg += f"\n\n失敗 {len(bad)} 件:\n" + "\n".join(f"・{r.src.name}: {r.message}" for r in bad[:10])
-        if notes:
-            msg += "\n\n注意:\n" + "\n".join(f"・{r.src.name}: {r.message}" for r in notes[:5])
-        (QMessageBox.warning if bad else QMessageBox.information)(self, "完了", msg)
-        self.applied.emit(self.results)
+        worker.wait(20)
+    QApplication.processEvents()
+    prog.close()
+    results = loop_done[0] if loop_done else []
+    bad = [r for r in results if not r.ok]
+    notes = [r for r in results if r.ok and r.message]
+    msg = f"{len(results) - len(bad)} 件を保存しました。"
+    if worker.cancel:
+        msg += "\n(途中で中止されました)"
+    if bad:
+        msg += f"\n\n失敗 {len(bad)} 件:\n" + "\n".join(f"・{r.src.name}: {r.message}" for r in bad[:10])
+    if notes:
+        msg += "\n\n注意:\n" + "\n".join(f"・{r.src.name}: {r.message}" for r in notes[:5])
+    (QMessageBox.warning if bad else QMessageBox.information)(parent, "完了", msg)
+    return results
 
 
 # ====================================================== グループ→フォルダ作成

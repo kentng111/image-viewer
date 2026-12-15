@@ -150,12 +150,16 @@ class DuplicateDialog(QDialog):
         self.b_select.setToolTip("チェックした画像(チェックがなければ選んでいる画像)を、下の一覧で選んだ状態にして閉じます")
         themed(self.b_select, "eye", "text", 15)
         self.b_select.clicked.connect(self.select_in_list)
+        self.b_compare = QPushButton("並べて比べる")
+        self.b_compare.setToolTip("選んでいる画像(1枚だけならその組、最大4枚)を並べて比べます")
+        themed(self.b_compare, "compare", "text", 15)
+        self.b_compare.clicked.connect(self.compare)
         self.b_trash = QPushButton("チェックした画像をごみ箱へ")
         themed(self.b_trash, "trash", "text", 15)
         self.b_trash.clicked.connect(self.trash_checked)
         b_close = QPushButton("閉じる")
         b_close.clicked.connect(self.close)
-        for b in (self.b_auto, self.b_clear, self.b_select):
+        for b in (self.b_auto, self.b_clear, self.b_select, self.b_compare):
             bottom.addWidget(b)
         bottom.addStretch(1)
         bottom.addWidget(self.b_trash)
@@ -167,6 +171,9 @@ class DuplicateDialog(QDialog):
         lay.addWidget(self.status)
         lay.addWidget(split, 1)
         lay.addLayout(bottom)
+        for b in self.findChildren(QPushButton):
+            if b is not self.b_find:
+                b.setAutoDefault(False)      # 青い主ボタンは「探す」だけ
         self._update_where()
         self.sub.toggled.connect(self._update_where)
         self._update_buttons()
@@ -315,7 +322,7 @@ class DuplicateDialog(QDialog):
         has = bool(self.file_items())
         self.b_trash.setText(f"チェックした {n} 枚をごみ箱へ" if n else "チェックした画像をごみ箱へ")
         self.b_trash.setEnabled(n > 0)
-        for b in (self.b_auto, self.b_clear, self.b_select):
+        for b in (self.b_auto, self.b_clear, self.b_select, self.b_compare):
             b.setEnabled(has)
         # どの組も全部チェックしていると全部消えてしまうので知らせる
         warn = []
@@ -387,6 +394,28 @@ class DuplicateDialog(QDialog):
             if c.keep is not None and str(c.keep) in gone_s:
                 c.keep = dupfind._keep_choice(c.items)
         self._update_buttons()
+
+    def compare_paths(self) -> list[Path]:
+        """比べる画像: 選んでいる画像が2枚以上ならそれ、1枚ならその組、何もなければ最初の組(最大4枚)。"""
+        items = [it for it in self.tree.selectedItems() if it.data(0, ROLE_PATH)]
+        if len(items) < 2:
+            cur = items[0] if items else self.tree.currentItem()
+            top = (cur.parent() or cur) if cur is not None else self.tree.topLevelItem(0)
+            if top is None:
+                return []
+            items = [top.child(j) for j in range(top.childCount())]
+        paths = [Path(it.data(0, ROLE_PATH)) for it in items]
+        return [p for p in paths if p.exists()][:4]
+
+    def compare(self):
+        paths = self.compare_paths()
+        if len(paths) >= 2:
+            from .sidebyside import CompareDialog
+            dlg = CompareDialog(paths, self.win)
+            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dlg.setParent(self, dlg.windowFlags())
+            dlg.show()
+            self._compare = dlg
 
     def select_in_list(self):
         paths = self.checked_paths() or [Path(it.data(0, ROLE_PATH)) for it in self.tree.selectedItems()

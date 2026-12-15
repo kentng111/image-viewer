@@ -14,6 +14,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | `pdfdialog.py` / `pdfexport.py` | PDF 書き出し・印刷の画面 / ページ組み立て |
 | `icons.py` | 線画の SVG アイコン(`svg_icon(name)`、`themed(widget, name)` でテーマ色に追従) |
 | `theme.py` / `settings_dialog.py` / `appsettings.py` | 外観・設定。設定は QSettings(`IMGVIEWER_INI` でテスト用 INI に切り替え) |
+| `shortcut_dialog.py` | ショートカット一覧(F1)。アクションのキー + 固定のキー `FIXED_KEYS`。キーを足したらここにも書く |
 | `updater.py` / `update_dialog.py` | 自動更新(k_pdf-viewer から移植)。下の「バージョンと配布」 |
 
 ## バージョンと配布(他の PC への更新)
@@ -32,6 +33,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 ## 守ること
 
 - `.bat` は CRLF(`.gitattributes` で固定)、`.ps1` は ASCII のみ。
+- ボタンは記号(▾ ◀ ＋ など)ではなく `themed(ボタン, アイコン名, "text"/"muted", 大きさ)` で線のアイコンを付ける(テーマ色に追従)。青い主ボタンにはアイコンを付けない。
 - テストは画面を出さない(`QT_QPA_PLATFORM=offscreen`)。テスト中は起動時の更新確認をしない(`IMGVIEWER_INI` があれば止める)。
 - exe を作り直す前に ImageViewer.exe が起動していないか確認する。
 

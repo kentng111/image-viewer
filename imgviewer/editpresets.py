@@ -62,12 +62,17 @@ def describe(d: dict) -> str:
     base = asdict(EditParams())
     names = {"brightness": "明度", "contrast": "コントラスト", "saturation": "彩度", "sharpness": "シャープネス",
              "hue": "色相", "temperature": "色温度", "grayscale": "白黒", "sepia": "セピア", "invert": "反転",
-             "auto_contrast": "自動コントラスト", "rotate": "回転", "flip_h": "左右反転", "flip_v": "上下反転"}
+             "auto_contrast": "自動コントラスト", "rotate": "回転", "flip_h": "左右反転", "flip_v": "上下反転",
+             "keystone_v": "縦のあおり", "keystone_h": "横のあおり", "lens": "レンズのゆがみ"}
+    if edit.angle:
+        parts.append(f"角度 {edit.angle / 10:+.1f}°")
     for k, label in names.items():
         if e.get(k) != base.get(k):
             v = e[k]
             parts.append(label if isinstance(v, bool) else f"{label} {v:+d}" if isinstance(v, int) and k != "rotate"
                          else f"{label} {v}°")
+    if not edit.auto_crop and (edit.angle or edit.keystone_v or edit.keystone_h or edit.lens):
+        parts.append("補正の角を切らない")
     if edit.resize_mode and edit.resize_mode != "none":
         parts.append(f"{edit.resize_value}% に縮小・拡大" if edit.resize_mode == "percent"
                      else f"長い辺を {edit.resize_value}px に")

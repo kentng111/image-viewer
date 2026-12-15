@@ -16,6 +16,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | `xmp.py` / `photoextras.py` | 評価・色タグの XMP(JPEG の APP1 だけ書き換え、ほかは .xmp。オレンジ⇔Yellow)/ GPS・地図の URL・色の分布 |
 | `sidebyside.py` / `cull.py` | 並べて比べる(ズームは「全体表示に対する倍率」と「画像に対する中心の割合」で連動)/ ふるい分け |
 | `shotinfo.py` / `editpresets.py` | 撮影日・カメラ(EXIF、更新時刻ごとにキャッシュ)/ 一括編集の設定(見た目・メタ・保存方法。古い形式も読む) |
+| `geometry.py` | ゆがみ補正(角度・縦横のあおり・レンズ)。逆写像をまとめて MESH 変形 1 回。`crop_scale` で角を切る拡大率 |
 | `slideshow.py` | スライドショー(全画面。間隔は設定 `slideshow_interval`) |
 | `dupfind.py` / `dupdialog.py` | 同じ画像(SHA-1)・似た画像(dHash 64 ビット)を探す計算 / その画面(別スレッドで探す。ごみ箱へは `MainWindow.trash_files`) |
 | `pdfdialog.py` / `pdfexport.py` | PDF 書き出し・印刷の画面 / ページ組み立て |
@@ -65,5 +66,6 @@ python tests/test_windows.py   # 右クリック登録(テスト用の場所)・
 python tests/test_labels.py    # 色タグ・評価・絞り込み
 python tests/test_stage4.py    # スライドショー・似た画像探し・フォルダの自動更新
 python tests/test_v060.py      # 比べる・ふるい分け・撮影日・クリップボード・設定の一括編集・ほかのアプリで開く
+python tests/test_v090.py      # ゆがみ補正(計算・編集パネルのタブ・プリセット)
 python tests/test_v070.py      # 外へのドラッグ・地図・色の分布・XMP・検索・動画と GIF(動画は tests/avi_writer.py で作る)
 ```

@@ -287,12 +287,15 @@ class RenameDialog(QDialog):
 class _Slider(QWidget):
     changed = Signal()
 
-    def __init__(self, lo=-100, hi=100, unit=""):
+    def __init__(self, lo=-100, hi=100, unit="", scale=1):
         super().__init__()
         self.s = QSlider(Qt.Orientation.Horizontal)
         self.s.setRange(lo, hi)
         self.s.setValue(0)
         self.unit = unit
+        self.scale = scale          # 10 なら 0.1 刻みで表示(値は整数のまま)
+        if scale > 1:
+            self.s.setPageStep(scale)
         self.lbl = QLabel("0")
         self.lbl.setFixedWidth(46)
         self.lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -310,7 +313,12 @@ class _Slider(QWidget):
         self.s.valueChanged.connect(self._on)
 
     def _on(self, v):
-        self.lbl.setText(f"{v:+d}{self.unit}" if v else "0")
+        if not v:
+            self.lbl.setText("0")
+        elif self.scale > 1:
+            self.lbl.setText(f"{v / self.scale:+.1f}{self.unit}")
+        else:
+            self.lbl.setText(f"{v:+d}{self.unit}")
         self.changed.emit()
 
     def value(self) -> int:
@@ -318,6 +326,29 @@ class _Slider(QWidget):
 
     def setValue(self, v):
         self.s.setValue(v)
+
+
+def _with_grid(pm: QPixmap, n: int = 8) -> QPixmap:
+    """プレビュー用に、細いグリッド線を重ねた複製を返す(縦横とも約 n 等分)。"""
+    from PySide6.QtGui import QColor, QPainter, QPen
+    out = QPixmap(pm)
+    w, h = out.width(), out.height()
+    if w < 2 or h < 2:
+        return out
+    step = max(w, h) / n
+    p = QPainter(out)
+    for color, width in ((QColor(0, 0, 0, 90), 3), (QColor(255, 255, 255, 170), 1)):
+        p.setPen(QPen(color, width))
+        x = step
+        while x < w:
+            p.drawLine(round(x), 0, round(x), h)
+            x += step
+        y = step
+        while y < h:
+            p.drawLine(0, round(y), w, round(y))
+            y += step
+    p.end()
+    return out
 
 
 class _BatchWorker(QThread):
@@ -395,6 +426,7 @@ class EditPanel(QWidget):
         # ---------------- 右: タブ
         tabs = QTabWidget()
         tabs.addTab(self._tab_adjust(), "見た目")
+        tabs.addTab(self._tab_geometry(), "ゆがみ補正")
         tabs.addTab(self._tab_meta(), "メタデータ")
         tabs.addTab(self._tab_output(), "出力")
 
@@ -488,6 +520,54 @@ class EditPanel(QWidget):
         f.addRow("", reset)
         return w
 
+    # ---- ゆがみ補正タブ
+    def _tab_geometry(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        for key, label, lo, hi, unit, scale, tip in (
+                ("angle", "角度", -450, 450, "°", 10,
+                 "細かく回して傾きを直します(0.1° 刻み。矢印キーで 0.1°、PageUp/Down で 1°)"),
+                ("keystone_v", "縦のあおり", -100, 100, "", 1,
+                 "見上げて撮った建物など、上がすぼまった縦の線をまっすぐにします(＋)。見下ろした写真は(−)"),
+                ("keystone_h", "横のあおり", -100, 100, "", 1,
+                 "斜めから撮った面を正面から見た形に近づけます。左がすぼまっていたら(＋)、右なら(−)"),
+                ("lens", "レンズのゆがみ", -100, 100, "", 1,
+                 "広角レンズのふくらみ(たる型)は(＋)、望遠レンズのへこみ(糸巻き型)は(−)で直します")):
+            s = _Slider(lo, hi, unit, scale)
+            s.setToolTip(tip)
+            s.changed.connect(self._timer_start)
+            self.sl[key] = s
+            f.addRow(label, s)
+        self.g_crop = QCheckBox("補正で空いた角を切り落とす(大きさは元のまま)")
+        self.g_crop.setChecked(True)
+        self.g_crop.setToolTip("オフにすると、空いた角は黒(透明に対応した形式では透明)になります")
+        self.g_crop.toggled.connect(self._timer_start)
+        f.addRow("", self.g_crop)
+        self.g_grid = QCheckBox("プレビューにグリッド線を表示")
+        self.g_grid.setChecked(True)
+        self.g_grid.setToolTip("まっすぐになったかを見るための線です。保存する画像には入りません")
+        self.g_grid.toggled.connect(self._timer_start)
+        f.addRow("", self.g_grid)
+        reset = QPushButton("ゆがみ補正をリセット")
+        reset.clicked.connect(self._reset_geometry)
+        f.addRow("", reset)
+        note = QLabel("選択中の画像すべてに同じ補正がかかります。1 枚ずつ直すときは 1 枚だけ選んでください。\n"
+                      "90° 単位の回転と反転は「見た目」タブの「向き」で行います(その後にこの補正がかかります)。")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        f.addRow(note)
+        return w
+
+    GEOMETRY_KEYS = ("angle", "keystone_v", "keystone_h", "lens")
+
+    def _reset_geometry(self):
+        for k in self.GEOMETRY_KEYS:
+            self.sl[k].setValue(0)
+        self.g_crop.setChecked(True)
+
+    def _geometry_active(self) -> bool:
+        return any(self.sl[k].value() for k in self.GEOMETRY_KEYS)
+
     def _resize_mode_changed(self):
         mode = self.rs_mode.currentData()
         self.rs_val.setEnabled(mode != "none")
@@ -502,6 +582,7 @@ class EditPanel(QWidget):
         self.fh.setChecked(False)
         self.fv.setChecked(False)
         self.rs_mode.setCurrentIndex(0)
+        self.g_crop.setChecked(True)
 
     # ---- メタデータタブ
     def _tab_meta(self) -> QWidget:
@@ -629,6 +710,9 @@ class EditPanel(QWidget):
             grayscale=self.chk["grayscale"].isChecked(), sepia=self.chk["sepia"].isChecked(),
             invert=self.chk["invert"].isChecked(), auto_contrast=self.chk["auto_contrast"].isChecked(),
             rotate=self.rot.currentData(), flip_h=self.fh.isChecked(), flip_v=self.fv.isChecked(),
+            angle=self.sl["angle"].value(), keystone_v=self.sl["keystone_v"].value(),
+            keystone_h=self.sl["keystone_h"].value(), lens=self.sl["lens"].value(),
+            auto_crop=self.g_crop.isChecked(),
             resize_mode=self.rs_mode.currentData(), resize_value=self.rs_val.value())
 
     def meta_params(self) -> MetaParams:
@@ -706,6 +790,8 @@ class EditPanel(QWidget):
             pm = QPixmap.fromImage(pil_to_qimage(apply_edits(self._base, self.edit_params(), resize=False)))
         except Exception:
             pm = self._before_pm
+        if pm is not None and self.g_grid.isChecked() and self._geometry_active():
+            pm = _with_grid(pm)
         self.lbl_after.set_image(pm)
         self.compare.set_images(self._before_pm, pm)
 
@@ -782,6 +868,7 @@ class EditPanel(QWidget):
         self.rot.setCurrentIndex(max(0, self.rot.findData(p.rotate)))
         self.fh.setChecked(p.flip_h)
         self.fv.setChecked(p.flip_v)
+        self.g_crop.setChecked(p.auto_crop)
         self.rs_mode.setCurrentIndex(max(0, self.rs_mode.findData(p.resize_mode)))
         self.rs_val.setValue(p.resize_value)
 

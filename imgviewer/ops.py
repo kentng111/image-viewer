@@ -13,6 +13,7 @@ import piexif
 from PIL import Image, ImageEnhance, ImageOps, ImageSequence, ExifTags
 from PIL.PngImagePlugin import PngInfo
 
+from . import geometry
 from .formats import JPEG_EXTS, SAVE_FORMATS, open_image
 
 
@@ -33,6 +34,12 @@ class EditParams:
     rotate: int = 0         # 0/90/180/270 (時計回り)
     flip_h: bool = False
     flip_v: bool = False
+    # ゆがみ補正(geometry.py)
+    angle: int = 0          # 細かい角度。0.1° 単位(-450..450)、正 = 時計回り
+    keystone_v: int = 0     # 縦のあおり -100..100
+    keystone_h: int = 0     # 横のあおり -100..100
+    lens: int = 0           # レンズのゆがみ -100..100(正 = たる型を直す)
+    auto_crop: bool = True  # 補正で空いた角を切り落とす
     resize_mode: str = "none"   # none / percent / long_side
     resize_value: int = 100     # percent: %, long_side: px
 
@@ -71,6 +78,9 @@ def apply_edits(im: Image.Image, p: EditParams, *, resize: bool = True) -> Image
     if p.flip_v:
         im = ImageOps.flip(im)
         alpha = ImageOps.flip(alpha) if alpha else None
+    if geometry.is_active(p.angle, p.keystone_v, p.keystone_h, p.lens):
+        im, alpha = geometry.correct(im, alpha, angle_tenths=p.angle, keystone_v=p.keystone_v,
+                                     keystone_h=p.keystone_h, lens=p.lens, auto_crop=p.auto_crop)
     if resize and p.resize_mode != "none":
         w, h = im.size
         if p.resize_mode == "percent":

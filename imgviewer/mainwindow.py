@@ -156,6 +156,8 @@ OLD_TOOLBAR_IDS = {"new_folder_pane": "new_folder_tab"}
 
 
 class MainWindow(QMainWindow):
+    update_found = Signal(str)
+
     def __init__(self, start_folder: Path | None = None):
         super().__init__()
         self.setWindowTitle("Image Viewer")
@@ -269,6 +271,8 @@ class MainWindow(QMainWindow):
             QApplication.instance().styleHints().colorSchemeChanged.connect(self._system_theme_changed)
         except Exception:
             pass
+        self.update_found.connect(self._on_update_found)
+        QTimer.singleShot(3000, self._startup_update_check)
 
     # ================================================================ ペイン接続
     def wire_pane(self, pane: ThumbPane):
@@ -320,6 +324,8 @@ class MainWindow(QMainWindow):
         d("settings", "設定", "settings", self.open_settings, "Ctrl+,")
         d("customize_toolbar", "ツールバー編集", "palette", lambda: self.open_settings(2))
         d("shortcuts", "ショートカット一覧", "keyboard", self.show_shortcuts, "F1")
+        d("check_update", "更新を確認…", "refresh", self.show_update, None, "GitHub に新しいバージョンがあるか確認")
+        d("about", "バージョン情報", "info", self.show_about)
         d("toggle_strip", "下部の画像一覧を隠す/表示", "down", self.toggle_strip, "Ctrl+B")
         d("tab_preview", "プレビュー", "image", lambda: self.tabbar.setCurrentIndex(TAB_PREVIEW), "Ctrl+1")
         d("tab_group", "グループ", "layers", lambda: self.tabbar.setCurrentIndex(TAB_GROUP), "Ctrl+2")
@@ -378,6 +384,9 @@ class MainWindow(QMainWindow):
             v.addAction(A(i)) if i else v.addSeparator()
         h = mb.addMenu("ヘルプ(&H)")
         h.addAction(A("shortcuts"))
+        h.addSeparator()
+        h.addAction(A("check_update"))
+        h.addAction(A("about"))
 
     def rebuild_toolbar(self):
         tb = self.toolbar
@@ -447,6 +456,49 @@ class MainWindow(QMainWindow):
 
     def show_shortcuts(self):
         QMessageBox.information(self, "ショートカット一覧", SHORTCUTS)
+
+    # ================================================================ バージョン・更新
+    def show_about(self):
+        import sys
+        from PySide6.QtCore import qVersion
+        from . import __version__
+        where = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.getcwd()
+        QMessageBox.information(self, "バージョン情報",
+                                f"Image Viewer  バージョン {__version__}\n\n場所: {where}\nQt {qVersion()}")
+
+    def show_update(self, auto_check: bool = True):
+        from .update_dialog import UpdateDialog
+        UpdateDialog(self, self.settings, auto_check).exec()
+
+    def _startup_update_check(self):
+        """起動時にこっそり新しい版を調べ、あればステータスバーで知らせる(ネットワークがなければ何もしない)。"""
+        import threading
+        from . import updater
+        from .update_dialog import auto_enabled, get_repo
+        if os.environ.get("IMGVIEWER_INI") or not auto_enabled(self.settings):   # テスト中は調べない
+            return
+        repo = get_repo(self.settings)
+
+        def run():
+            try:
+                info = updater.check(repo)
+            except Exception:
+                return
+            if info["newer"]:
+                self.update_found.emit(info["version"])
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_update_found(self, version: str):
+        btn = QPushButton(f"新しいバージョン {version} があります — 更新…")
+        btn.setFlat(True)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def go():
+            self.statusBar().removeWidget(btn)
+            btn.deleteLater()
+            self.show_update()
+        btn.clicked.connect(go)
+        self.statusBar().addPermanentWidget(btn)
 
     # ================================================================ プレビューページ
     def _build_preview_page(self) -> QWidget:

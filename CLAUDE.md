@@ -1,0 +1,45 @@
+# CLAUDE.md — 開発の引き継ぎ(新しいチャットで最初に読む)
+
+Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括編集・PDF 書き出しをまとめた Windows 用デスクトップアプリ
+(Python 3.11+ / PySide6 / Pillow / pillow-heif / piexif / pypdf)。使い方は [README.md](README.md)、経過は [docs/history.md](docs/history.md)、変更点は [CHANGELOG.md](CHANGELOG.md)。
+
+## 構成(imgviewer/)
+
+| ファイル | 役割 |
+|---|---|
+| `mainwindow.py` | メイン画面。アクションは `_build_actions` の `d(id, 文字, アイコン名, 処理, キー, 説明)`、メニューは `_build_menu` |
+| `panes.py` | 下部のフォルダ一覧(タブ・ツリー・表示形式)、サムネイル生成 `ThumbService` |
+| `groupboard.py` / `groups.py` | グループのカード画面 / グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`) |
+| `dialogs.py` / `rename.py` / `ops.py` | 一括リネーム・編集パネル / 名前の組み立て / 画像の編集・メタデータ |
+| `pdfdialog.py` / `pdfexport.py` | PDF 書き出し・印刷の画面 / ページ組み立て |
+| `icons.py` | 線画の SVG アイコン(`svg_icon(name)`、`themed(widget, name)` でテーマ色に追従) |
+| `theme.py` / `settings_dialog.py` / `appsettings.py` | 外観・設定。設定は QSettings(`IMGVIEWER_INI` でテスト用 INI に切り替え) |
+| `updater.py` / `update_dialog.py` | 自動更新(k_pdf-viewer から移植)。下の「バージョンと配布」 |
+
+## バージョンと配布(他の PC への更新)
+
+- バージョンは `imgviewer/__init__.py` の `__version__` だけで管理(`主.副.修正`)。機能追加で 副、修正だけなら 修正 を上げ、CHANGELOG.md に書く。
+- `package.bat` → `build.bat`(PyInstaller。`tools/make_version_info.py` が exe にバージョンを埋め込む)→ `installer/make_release.ps1`
+  → `dist\release\ImageViewer-版-win64.zip` と `.sha256`。
+- リリース: `gh release create v版 dist/release/ImageViewer-版-win64.zip dist/release/ImageViewer-版-win64.zip.sha256 -R kentng111/image-viewer --notes "..."`
+  (タグ名は `v` + 版。zip の名前は `updater.ASSET_RE` に合わせる)。
+- 他の PC: 初回は zip の `install.bat`(`%LOCALAPPDATA%\Programs\ImageViewer`、管理者不要)。以後はアプリの ヘルプ → 更新を確認…
+  (`updater.check` → `download`(sha256 照合)→ `prepare` → `launch_swap` = 終了を待って robocopy /MIR で入れ替え・再起動)。
+  起動 3 秒後に `_startup_update_check` がこっそり調べ、新しければステータスバーにボタン。設定 `update_repo`(空 = `DEFAULT_REPO`)/ `update_auto`。
+- **リポジトリは Public**(GitHub API をログインなしで読むため。2026-12-15 に変更)。push 前に秘密情報・個人情報が入っていないか確認する。
+- ソースから実行しているときは自動入れ替えしない(`git pull` で更新)。
+
+## 守ること
+
+- `.bat` は CRLF(`.gitattributes` で固定)、`.ps1` は ASCII のみ。
+- テストは画面を出さない(`QT_QPA_PLATFORM=offscreen`)。テスト中は起動時の更新確認をしない(`IMGVIEWER_INI` があれば止める)。
+- exe を作り直す前に ImageViewer.exe が起動していないか確認する。
+
+## テスト
+
+```
+python tests/test_core.py      # 編集・メタデータ・リネーム
+python tests/test_pdf.py       # PDF 書き出し
+python tests/test_gui.py       # GUI スモークテスト(offscreen)
+python tests/test_updater.py   # 自動更新(ネットワークなし)
+```

@@ -33,9 +33,14 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+VERSION = os.path.join("build", "version_info.txt")   # build.bat が tools/make_version_info.py で作る
+if not os.path.exists(VERSION):
+    VERSION = None
+
 if ONEFILE:
     exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name=NAME, icon=ICON, console=False,
-              upx=False, runtime_tmpdir=None)
+              upx=False, runtime_tmpdir=None, version=VERSION)
 else:
-    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=NAME, icon=ICON, console=False, upx=False)
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=NAME, icon=ICON, console=False, upx=False,
+              version=VERSION)
     coll = COLLECT(exe, a.binaries, a.datas, name=NAME, upx=False)

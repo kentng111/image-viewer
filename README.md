@@ -23,6 +23,16 @@ python main.py [フォルダ]
 - exe ではコンソールが出ないため、予期しないエラーは画面に表示し、`%APPDATA%\ImageViewerApp\error.log` に記録します。
 - 設定・グループ情報は Python で動かしたときと共通です。
 
+### 他の PC に入れる・更新する(GitHub のリリース)
+
+- **初めて入れる**: [Releases](https://github.com/kentng111/image-viewer/releases) から `ImageViewer-版-win64.zip` をダウンロード → 展開 → `install.bat`
+  (`%LOCALAPPDATA%\Programs\ImageViewer` に入り、スタートメニューに「Image Viewer」が出ます。管理者権限は不要)。
+- **更新**: アプリの ヘルプ →「更新を確認…」。新しい版があればダウンロードし、自動で入れ替えて再起動します(設定・グループは残ります)。
+  起動時にも自動で調べ、あれば画面下に「新しいバージョン … があります — 更新…」が出ます(更新画面のチェックでオフにできます)。
+- **配布物を作る(開発側)**: `imgviewer/__init__.py` の版を上げ、CHANGELOG.md に書いて `package.bat` → `dist\release\` の zip と `.sha256` を
+  GitHub のリリース(タグ `v版`)に添付します。
+- バージョンは ヘルプ →「バージョン情報」で確認できます。アンインストールは zip の `uninstall.bat`。
+
 ## 画面構成
 
 起動すると **プレビュー** が表示され、画面下部に同じフォルダの画像がサムネイルで並びます。左端のバーで画面を切り替えます(Ctrl+1/2/3)。
@@ -113,4 +123,5 @@ python main.py [フォルダ]
 python tests/test_core.py   # 編集・メタデータ・リネーム(ナンバリング含む)のロジック
 python tests/test_gui.py    # オフスクリーンでの GUI スモークテスト
 python tests/test_pdf.py    # PDF 書き出し(ページ分割・書式・描画・書き出し)
+python tests/test_updater.py  # 自動更新(ネットワークに接続しない)
 ```

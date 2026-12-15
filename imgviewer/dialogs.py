@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from .appsettings import app_settings
 from .compare import CompareWidget
 from .formats import open_image
+from .helpmark import help_label, with_help
 from .ops import EditParams, MetaParams, OutputParams, apply_edits, process_file
 from .qtutil import ScaledLabel, pil_to_qimage
 from .rename import (NUM_PATTERNS, NUM_STYLES, TOKEN_HELP, RenameOptions, apply_plans, build_plans,
@@ -284,6 +285,34 @@ class RenameDialog(QDialog):
 
 
 # ======================================================================== 一括編集
+_SLIDE = "ドラッグか矢印キーで調整、右のボタンで 0 に戻します。"
+HELP = {
+    "preset": "今の設定(見た目・ゆがみ補正・メタデータ・保存方法)に名前を付けて保存し、選ぶと呼び出します。\n"
+              "画像の右クリック「保存した設定で一括編集」からも使えます。撮影日時の書き換えは保存しません。",
+    "brightness": "画像全体の明るさ。＋で明るく、−で暗くします。\n" + _SLIDE,
+    "contrast": "明るい所と暗い所の差。＋でくっきり、−でやわらかくします。\n" + _SLIDE,
+    "saturation": "色の鮮やかさ。＋で鮮やかに、−で落ち着いた色に(−100 で白黒に近く)なります。\n" + _SLIDE,
+    "sharpness": "輪郭のくっきりさ。＋で輪郭を強く、−で少しぼかします。\n" + _SLIDE,
+    "temperature": "色の温かさ。−で青っぽく(寒色)、＋で黄色っぽく(暖色)します。\n" + _SLIDE,
+    "hue": "色味全体を、色の輪に沿って回します(±180°)。\n" + _SLIDE,
+    "filter": "白黒: 色を抜きます。セピア: 古い写真のような茶色に。\n"
+              "階調反転: ネガのように明暗と色を反転。自動コントラスト: 明暗の幅を自動で広げます。",
+    "orient": "90° 単位の回転と、左右・上下の反転です。\n細かい傾きやあおりは「ゆがみ補正」タブで直します。",
+    "size": "保存するときの大きさ。「拡大縮小」は元の何 % か、「長辺を指定」は長い辺のピクセル数で決めます。\n"
+            "プレビューには反映されません。",
+    "angle": "細かく回して、水平線や柱の傾きを直します。＋で時計回り、−で反時計回り。\n"
+             "矢印キーで 0.1°、PageUp / PageDown で 1° ずつ動きます。グリッド線に合わせると楽です。",
+    "keystone_v": "見上げて撮った建物など、上がすぼまった縦の線をまっすぐにします(＋)。\n"
+                  "見下ろして撮り、下がすぼまった写真は(−)で直します。",
+    "keystone_h": "斜めから撮った壁や看板を、正面から見た形に近づけます。\n"
+                  "左側がすぼまっていたら(＋)、右側なら(−)。",
+    "lens": "広角レンズで外側がふくらんだ(たる型)写真は(＋)、\n"
+            "望遠レンズで外側がへこんだ(糸巻き型)写真は(−)で直します。まっすぐな線が写った所を見ながら合わせます。",
+    "crop": "補正すると画像の角に空きができます。オンなら少し拡大して空きを切り落とします(大きさは元のまま)。\n"
+            "オフにすると、空きは黒(透明に対応した形式では透明)になります。",
+    "grid": "まっすぐになったかを確かめるための線を、プレビューに重ねます。保存する画像には入りません。",
+}
+
 class _Slider(QWidget):
     changed = Signal()
 
@@ -468,7 +497,7 @@ class EditPanel(QWidget):
         pr.addWidget(self.preset_box, 1)
         pr.addWidget(b_save)
         pr.addWidget(b_del)
-        f.addRow("プリセット", pr)
+        f.addRow(help_label("プリセット", HELP["preset"]), pr)
         self._reload_presets()
         self.sl = {}
         for key, label in (("brightness", "明度"), ("contrast", "コントラスト"), ("saturation", "彩度"),
@@ -476,11 +505,11 @@ class EditPanel(QWidget):
             s = _Slider()
             s.changed.connect(self._timer_start)
             self.sl[key] = s
-            f.addRow(label, s)
+            f.addRow(help_label(label, HELP[key]), s)
         s = _Slider(-180, 180, "°")
         s.changed.connect(self._timer_start)
         self.sl["hue"] = s
-        f.addRow("色相", s)
+        f.addRow(help_label("色相", HELP["hue"]), s)
         self.chk = {}
         row = QHBoxLayout()
         for key, label in (("grayscale", "白黒"), ("sepia", "セピア"), ("invert", "階調反転"),
@@ -489,7 +518,7 @@ class EditPanel(QWidget):
             c.toggled.connect(self._timer_start)
             self.chk[key] = c
             row.addWidget(c)
-        f.addRow("フィルタ", row)
+        f.addRow(help_label("フィルタ", HELP["filter"]), row)
         self.rot = QComboBox()
         for t, v in (("回転なし", 0), ("右へ 90°", 90), ("180°", 180), ("左へ 90°", 270)):
             self.rot.addItem(t, v)
@@ -502,7 +531,7 @@ class EditPanel(QWidget):
         r.addWidget(self.rot)
         r.addWidget(self.fh)
         r.addWidget(self.fv)
-        f.addRow("向き", r)
+        f.addRow(help_label("向き", HELP["orient"]), r)
         self.rs_mode = QComboBox()
         for t, v in (("変更しない", "none"), ("拡大縮小 (%)", "percent"), ("長辺を指定 (px)", "long_side")):
             self.rs_mode.addItem(t, v)
@@ -513,7 +542,7 @@ class EditPanel(QWidget):
         r = QHBoxLayout()
         r.addWidget(self.rs_mode, 1)
         r.addWidget(self.rs_val)
-        f.addRow("サイズ", r)
+        f.addRow(help_label("サイズ", HELP["size"]), r)
         self.rs_val.setEnabled(False)
         reset = QPushButton("すべてリセット")
         reset.clicked.connect(self._reset_all)
@@ -525,29 +554,22 @@ class EditPanel(QWidget):
         w = QWidget()
         f = QFormLayout(w)
         for key, label, lo, hi, unit, scale, tip in (
-                ("angle", "角度", -450, 450, "°", 10,
-                 "細かく回して傾きを直します(0.1° 刻み。矢印キーで 0.1°、PageUp/Down で 1°)"),
-                ("keystone_v", "縦のあおり", -100, 100, "", 1,
-                 "見上げて撮った建物など、上がすぼまった縦の線をまっすぐにします(＋)。見下ろした写真は(−)"),
-                ("keystone_h", "横のあおり", -100, 100, "", 1,
-                 "斜めから撮った面を正面から見た形に近づけます。左がすぼまっていたら(＋)、右なら(−)"),
-                ("lens", "レンズのゆがみ", -100, 100, "", 1,
-                 "広角レンズのふくらみ(たる型)は(＋)、望遠レンズのへこみ(糸巻き型)は(−)で直します")):
+                ("angle", "角度", -450, 450, "°", 10, HELP["angle"]),
+                ("keystone_v", "縦のあおり", -100, 100, "", 1, HELP["keystone_v"]),
+                ("keystone_h", "横のあおり", -100, 100, "", 1, HELP["keystone_h"]),
+                ("lens", "レンズのゆがみ", -100, 100, "", 1, HELP["lens"])):
             s = _Slider(lo, hi, unit, scale)
-            s.setToolTip(tip)
             s.changed.connect(self._timer_start)
             self.sl[key] = s
-            f.addRow(label, s)
+            f.addRow(help_label(label, tip), s)
         self.g_crop = QCheckBox("補正で空いた角を切り落とす(大きさは元のまま)")
         self.g_crop.setChecked(True)
-        self.g_crop.setToolTip("オフにすると、空いた角は黒(透明に対応した形式では透明)になります")
         self.g_crop.toggled.connect(self._timer_start)
-        f.addRow("", self.g_crop)
+        f.addRow("", with_help(self.g_crop, HELP["crop"]))
         self.g_grid = QCheckBox("プレビューにグリッド線を表示")
         self.g_grid.setChecked(True)
-        self.g_grid.setToolTip("まっすぐになったかを見るための線です。保存する画像には入りません")
         self.g_grid.toggled.connect(self._timer_start)
-        f.addRow("", self.g_grid)
+        f.addRow("", with_help(self.g_grid, HELP["grid"]))
         reset = QPushButton("ゆがみ補正をリセット")
         reset.clicked.connect(self._reset_geometry)
         f.addRow("", reset)

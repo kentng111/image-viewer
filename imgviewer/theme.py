@@ -163,6 +163,8 @@ QRadioButton::indicator {{ width: 16px; height: 16px; border: 1.5px solid {t['st
 QRadioButton::indicator:checked {{ border: 5px solid {t['accent']}; background: white; }}
 QToolButton#tabClose {{ padding: 2px; border-radius: 5px; }}
 QToolButton#tabClose:hover {{ background: {t['hover']}; }}
+QToolButton#helpMark {{ border: none; padding: 1px; border-radius: 9px; background: transparent; }}
+QToolButton#helpMark:hover {{ background: {t['hover']}; }}
 QPushButton#iconBtn {{ padding: 0; min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; border-radius: 8px; }}
 QListWidget#pinned {{ background: transparent; border: none; }}
 QListWidget#pinned::item {{ border-radius: 7px; padding: 4px 6px; margin: 1px 0; }}

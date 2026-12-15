@@ -182,6 +182,48 @@ def test_edit_panel():
     w.deleteLater()
 
 
+def test_help_marks():
+    """見た目・ゆがみ補正タブの各項目に「丸に ?」のマーク。ホバーですぐ説明が出る。"""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QApplication, QTabWidget, QToolTip
+    app = QApplication.instance() or QApplication([])
+    from imgviewer.dialogs import HELP, EditPanel
+    from imgviewer.helpmark import HelpMark, marks_in
+    w = EditPanel()
+    w.resize(1200, 700)
+    w.show()
+    tabs = w.findChild(QTabWidget)
+    adjust, geo = tabs.widget(0), tabs.widget(1)
+    assert len(marks_in(adjust)) == 10, len(marks_in(adjust))    # プリセット・スライダー6・フィルタ・向き・サイズ
+    assert len(marks_in(geo)) == 6, len(marks_in(geo))           # 角度・あおり2・レンズ・角を切る・グリッド
+    for m in marks_in(adjust) + marks_in(geo):
+        assert m.tip and m.tip in HELP.values(), m.tip
+        assert not m.icon().isNull()
+    tabs.setCurrentIndex(1)
+    app.processEvents()
+    m = marks_in(geo)[0]
+    assert "時計回り" in m.tip
+    p = QPointF(5, 5)
+    app.sendEvent(m, QEnterEvent(p, p, QPointF(m.mapToGlobal(p.toPoint()))))
+    app.processEvents()
+    assert QToolTip.isVisible() and "時計回り" in QToolTip.text(), QToolTip.text()
+    app.sendEvent(m, QEvent(QEvent.Type.Leave))
+    from PySide6.QtTest import QTest
+    QTest.qWait(600)                       # Qt は少し待ってから消す
+    assert not QToolTip.isVisible()
+    m.click()                                                     # クリックでも出る
+    app.processEvents()
+    assert QToolTip.isVisible()
+    QToolTip.hideText()
+    # 説明の HTML は特殊文字を壊さない
+    from imgviewer.helpmark import _rich
+    assert "&lt;b&gt;" in _rich("<b>") and "<br>" in _rich("1\n2")
+    assert isinstance(m, HelpMark)
+    w.close()
+    w.deleteLater()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in list(globals().items()) if k.startswith("test_")]
     for f in tests:

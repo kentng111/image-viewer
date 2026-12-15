@@ -340,6 +340,8 @@ class MainWindow(QMainWindow):
         d("check_update", "更新を確認…", "refresh", self.show_update, None, "GitHub に新しいバージョンがあるか確認")
         d("about", "バージョン情報", "info", self.show_about)
         d("toggle_strip", "下部の画像一覧を隠す/表示", "down", self.toggle_strip, "Ctrl+B")
+        d("simple_preview", "画像だけ表示", "image", lambda: self.set_simple_preview(),
+          "I", "プレビューを画像だけにする(情報欄・ボタンを隠す)/ 元に戻す")
         d("tab_preview", "プレビュー", "image", lambda: self.tabbar.setCurrentIndex(TAB_PREVIEW), "Ctrl+1")
         d("tab_group", "グループ", "layers", lambda: self.tabbar.setCurrentIndex(TAB_GROUP), "Ctrl+2")
         d("tab_edit", "編集", "edit", lambda: self.tabbar.setCurrentIndex(TAB_EDIT), "Ctrl+3")
@@ -416,7 +418,7 @@ class MainWindow(QMainWindow):
         self.act_videos.setChecked(self.show_videos())
         self.act_videos.toggled.connect(self._toggle_videos)
         v.addAction(self.act_videos)
-        for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", "compare", "cull", None, "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
+        for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", "compare", "cull", None, "simple_preview", "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
             v.addAction(A(i)) if i else v.addSeparator()
         h = mb.addMenu("ヘルプ(&H)")
         h.addAction(A("shortcuts"))
@@ -578,7 +580,30 @@ class MainWindow(QMainWindow):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(10, 6, 6, 6)
         ll.addWidget(self.view_stack, 1)
-        ll.addLayout(row)
+        self.prev_bar = QWidget()
+        row.setContentsMargins(0, 0, 0, 0)
+        self.prev_bar.setLayout(row)
+        b_simple = QPushButton("画像だけ")
+        b_simple.setToolTip("情報欄とボタンを隠して、画像だけを表示 (I)")
+        themed(b_simple, "image", "text", 15)
+        b_simple.clicked.connect(lambda: self.set_simple_preview(True))
+        row.addWidget(b_simple)
+        ll.addWidget(self.prev_bar)
+        self.prev_left = left
+        # 画像だけ表示のとき、右上に出す「戻す」ボタン
+        self.b_unsimple = QToolButton(left)
+        self.b_unsimple.setText("情報を表示")
+        self.b_unsimple.setToolTip("情報欄とボタンを表示に戻す (I / Esc)")
+        self.b_unsimple.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        themed(self.b_unsimple, "info", "text", 15)
+        self.b_unsimple.setStyleSheet("QToolButton{background:rgba(127,127,127,60);border:none;border-radius:6px;"
+                                      "padding:3px 8px;} QToolButton:hover{background:rgba(127,127,127,110);}")
+        self.b_unsimple.clicked.connect(lambda: self.set_simple_preview(False))
+        self.b_unsimple.hide()
+        left.installEventFilter(self)
+        from PySide6.QtGui import QShortcut
+        self.sc_unsimple = QShortcut(Qt.Key.Key_Escape, self, lambda: self.set_simple_preview(False))
+        self.sc_unsimple.setEnabled(False)
 
         self.meta = QTableWidget(0, 2)
         self.meta.setHorizontalHeaderLabels(["項目", "値"])
@@ -626,6 +651,7 @@ class MainWindow(QMainWindow):
         self.b_map.hide()
         rl.addWidget(self.b_map)
 
+        self.prev_right = right
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(left)
         split.addWidget(right)
@@ -649,11 +675,42 @@ class MainWindow(QMainWindow):
             self._strip_h = int(self.settings.value("strip_height", 300))
         except (TypeError, ValueError):
             self._strip_h = 300
+        if str(self.settings.value("simple_preview", "false")).lower() == "true":
+            self.set_simple_preview(True)
         if str(self.settings.value("strip_visible", "true")).lower() == "false":
             self.toggle_strip(False)
         else:
             total = sum(self.vsplit.sizes()) or 900
             self.vsplit.setSizes([max(100, total - self._strip_h), self._strip_h])
+
+    def is_simple_preview(self) -> bool:
+        return getattr(self, "_simple_preview", False)
+
+    def set_simple_preview(self, on: bool | None = None):
+        """プレビューを画像だけにする(情報欄・下のボタン・見出しを隠す)。"""
+        if on is None:
+            on = not self.is_simple_preview()
+        self._simple_preview = on
+        self.prev_right.setVisible(not on)
+        self.prev_bar.setVisible(not on)
+        self.prev_left.layout().setContentsMargins(*((0, 0, 0, 0) if on else (10, 6, 6, 6)))
+        self.mode_title.setVisible(not (on and self.tabbar.currentIndex() == TAB_PREVIEW))
+        self.b_unsimple.setVisible(on)
+        self.sc_unsimple.setEnabled(on)
+        self._place_unsimple()
+        self.settings.setValue("simple_preview", "true" if on else "false")
+        a = self.act("simple_preview")
+        a.blockSignals(True)
+        a.setText("画像だけ表示をやめる" if on else "画像だけ表示")
+        a.blockSignals(False)
+        if self.tabbar.currentIndex() == TAB_PREVIEW:
+            QTimer.singleShot(0, self.view.fit_now)
+
+    def _place_unsimple(self):
+        b = self.b_unsimple
+        b.adjustSize()
+        b.move(self.prev_left.width() - b.width() - 10, 10)
+        b.raise_()
 
     def toggle_strip(self, show: bool | None = None):
         if show is None:
@@ -672,6 +729,7 @@ class MainWindow(QMainWindow):
     def _update_mode_title(self):
         i = self.tabbar.currentIndex()
         self.mode_title.setText(TABS[i][0])
+        self.mode_title.setVisible(not (self.is_simple_preview() and i == TAB_PREVIEW))
         self.setProperty("modeIdx", i)
         self.style().unpolish(self)
         self.style().polish(self)
@@ -1706,6 +1764,12 @@ class MainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        if obj is getattr(self, "prev_left", None) and ev.type() == QEvent.Type.Resize and self.b_unsimple.isVisible():
+            self._place_unsimple()
+        return super().eventFilter(obj, ev)
 
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())

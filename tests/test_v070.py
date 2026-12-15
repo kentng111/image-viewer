@@ -331,6 +331,41 @@ def test_menus():
         w.close()
 
 
+def test_simple_preview():
+    f = TMP / "simple"
+    f.mkdir()
+    a = jpeg(f / "a.jpg")
+    w = window(f)
+    try:
+        w.strip.select([a])
+        settle()
+        assert w.prev_right.isVisible() and w.prev_bar.isVisible() and not w.b_unsimple.isVisible()
+        w.act("simple_preview").trigger()                       # I キー
+        settle()
+        assert not w.prev_right.isVisible() and not w.prev_bar.isVisible() and not w.mode_title.isVisible()
+        assert w.b_unsimple.isVisible() and w.view.isVisible()
+        assert w.settings.value("simple_preview") == "true"
+        assert w.b_unsimple.x() + w.b_unsimple.width() <= w.prev_left.width()
+        w.tabbar.setCurrentIndex(1)                             # ほかのタブでは見出しを出す
+        settle()
+        assert w.mode_title.isVisible()
+        w.tabbar.setCurrentIndex(0)
+        settle()
+        assert not w.mode_title.isVisible()
+        w.grab()
+    finally:
+        w.close()
+    w2 = window(f)                                              # 次に開いたときも画像だけ
+    try:
+        assert not w2.prev_right.isVisible() and w2.b_unsimple.isVisible()
+        w2.b_unsimple.click()
+        settle()
+        assert w2.prev_right.isVisible() and w2.prev_bar.isVisible() and w2.mode_title.isVisible()
+        assert w2.settings.value("simple_preview") == "false"
+    finally:
+        w2.close()
+
+
 if __name__ == "__main__":
     n = 0
     for name, fn in list(globals().items()):

@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from .appsettings import app_settings
 from .compare import CompareWidget
 from .formats import open_image
-from .helpmark import help_label, with_help
+from . import helptexts
+from .helpmark import HelpMark, help_label, with_help
+from .helptexts import META, OUT, RENAME
 from .ops import EditParams, MetaParams, OutputParams, apply_edits, process_file
 from .qtutil import ScaledLabel, pil_to_qimage
 from .rename import (NUM_PATTERNS, NUM_STYLES, TOKEN_HELP, RenameOptions, apply_plans, build_plans,
@@ -116,7 +118,10 @@ class RenameDialog(QDialog):
         f2.addRow("置換後", self.repl)
         r2 = QHBoxLayout()
         r2.addWidget(self.regex)
+        r2.addWidget(HelpMark(RENAME["regex"]))
+        r2.addSpacing(12)
         r2.addWidget(self.case_s)
+        r2.addStretch(1)
         f2.addRow("", r2)
         r3 = QHBoxLayout()
         r3.addWidget(QLabel("先頭から"))
@@ -124,6 +129,7 @@ class RenameDialog(QDialog):
         r3.addWidget(QLabel("末尾から"))
         r3.addWidget(self.rm_last)
         r3.addWidget(QLabel("文字削除"))
+        r3.addWidget(HelpMark(RENAME["trim"]))
         r3.addStretch(1)
         f2.addRow("", r3)
 
@@ -134,15 +140,15 @@ class RenameDialog(QDialog):
         r.addWidget(self.num_pos, 1)
         r.addWidget(QLabel("区切り"))
         r.addWidget(self.num_sep)
-        f3.addRow("位置", r)
-        f3.addRow("形式", self.num_style)
-        f3.addRow("桁(数字のとき)", self.num_pat)
+        f3.addRow(help_label("位置", RENAME["num_pos"]), r)
+        f3.addRow(help_label("形式", RENAME["num_style"]), self.num_style)
+        f3.addRow(help_label("桁(数字のとき)", RENAME["num_pat"]), self.num_pat)
         r = QHBoxLayout()
         for lbl, w in (("開始", self.start), ("増分", self.step)):
             r.addWidget(QLabel(lbl))
             r.addWidget(w)
         r.addStretch(1)
-        f3.addRow("番号", r)
+        f3.addRow(help_label("番号", RENAME["num_start"]), r)
         r = QHBoxLayout()
         r.addWidget(self.rng_from)
         r.addWidget(QLabel("番目 〜"))
@@ -150,19 +156,19 @@ class RenameDialog(QDialog):
         r.addWidget(QLabel("番目"))
         r.addWidget(self.num_total)
         r.addStretch(1)
-        f3.addRow("付ける範囲", r)
-        f3.addRow("", self.reset_grp)
+        f3.addRow(help_label("付ける範囲", RENAME["num_range"]), r)
+        f3.addRow("", with_help(self.reset_grp, RENAME["reset_grp"]))
         f3.addRow(self.num_sample)
 
         g4 = QGroupBox("④ 詳細(書式・仕上げ)")
         f4 = QFormLayout(g4)
-        f4.addRow("書式", self.pattern)
+        f4.addRow(help_label("書式", RENAME["pattern"]), self.pattern)
         f4.addRow("", self.preset)
         hint = QLabel(TOKEN_HELP)
         hint.setObjectName("muted")
         f4.addRow(hint)
         f4.addRow("大文字/小文字", self.case)
-        f4.addRow("空白", self.spaces)
+        f4.addRow(help_label("空白", RENAME["spaces"]), self.spaces)
         f4.addRow("拡張子", self.ext_case)
         for g in (g1, g2, g3, g4):
             lay.addWidget(g)
@@ -285,33 +291,7 @@ class RenameDialog(QDialog):
 
 
 # ======================================================================== 一括編集
-_SLIDE = "ドラッグか矢印キーで調整、右のボタンで 0 に戻します。"
-HELP = {
-    "preset": "今の設定(見た目・ゆがみ補正・メタデータ・保存方法)に名前を付けて保存し、選ぶと呼び出します。\n"
-              "画像の右クリック「保存した設定で一括編集」からも使えます。撮影日時の書き換えは保存しません。",
-    "brightness": "画像全体の明るさ。＋で明るく、−で暗くします。\n" + _SLIDE,
-    "contrast": "明るい所と暗い所の差。＋でくっきり、−でやわらかくします。\n" + _SLIDE,
-    "saturation": "色の鮮やかさ。＋で鮮やかに、−で落ち着いた色に(−100 で白黒に近く)なります。\n" + _SLIDE,
-    "sharpness": "輪郭のくっきりさ。＋で輪郭を強く、−で少しぼかします。\n" + _SLIDE,
-    "temperature": "色の温かさ。−で青っぽく(寒色)、＋で黄色っぽく(暖色)します。\n" + _SLIDE,
-    "hue": "色味全体を、色の輪に沿って回します(±180°)。\n" + _SLIDE,
-    "filter": "白黒: 色を抜きます。セピア: 古い写真のような茶色に。\n"
-              "階調反転: ネガのように明暗と色を反転。自動コントラスト: 明暗の幅を自動で広げます。",
-    "orient": "90° 単位の回転と、左右・上下の反転です。\n細かい傾きやあおりは「ゆがみ補正」タブで直します。",
-    "size": "保存するときの大きさ。「拡大縮小」は元の何 % か、「長辺を指定」は長い辺のピクセル数で決めます。\n"
-            "プレビューには反映されません。",
-    "angle": "細かく回して、水平線や柱の傾きを直します。＋で時計回り、−で反時計回り。\n"
-             "矢印キーで 0.1°、PageUp / PageDown で 1° ずつ動きます。グリッド線に合わせると楽です。",
-    "keystone_v": "見上げて撮った建物など、上がすぼまった縦の線をまっすぐにします(＋)。\n"
-                  "見下ろして撮り、下がすぼまった写真は(−)で直します。",
-    "keystone_h": "斜めから撮った壁や看板を、正面から見た形に近づけます。\n"
-                  "左側がすぼまっていたら(＋)、右側なら(−)。",
-    "lens": "広角レンズで外側がふくらんだ(たる型)写真は(＋)、\n"
-            "望遠レンズで外側がへこんだ(糸巻き型)写真は(−)で直します。まっすぐな線が写った所を見ながら合わせます。",
-    "crop": "補正すると画像の角に空きができます。オンなら少し拡大して空きを切り落とします(大きさは元のまま)。\n"
-            "オフにすると、空きは黒(透明に対応した形式では透明)になります。",
-    "grid": "まっすぐになったかを確かめるための線を、プレビューに重ねます。保存する画像には入りません。",
-}
+HELP = helptexts.EDIT     # 編集の説明文(テストからも参照)
 
 class _Slider(QWidget):
     changed = Signal()
@@ -612,11 +592,12 @@ class EditPanel(QWidget):
         lay = QVBoxLayout(w)
         self.m_strip = QCheckBox("すべてのメタデータ(EXIF・位置情報など)を削除")
         self.m_gps = QCheckBox("位置情報(GPS)だけを削除")
-        lay.addWidget(self.m_strip)
-        lay.addWidget(self.m_gps)
+        lay.addLayout(with_help(self.m_strip, META["strip"]))
+        lay.addLayout(with_help(self.m_gps, META["gps"]))
         self.m_strip.toggled.connect(lambda on: self.m_gps.setEnabled(not on))
-        box = QGroupBox("項目を設定(チェックした項目だけ書き換え。空欄でチェックするとクリア)")
+        box = QGroupBox("項目を設定")
         form = QFormLayout(box)
+        form.addRow(with_help(QLabel("チェックした項目だけ書き換えます"), META["fields"]))
         self.m_fields = {}
         for key, label in (("artist", "撮影者・作者"), ("copyright", "著作権"), ("description", "説明・タイトル"),
                            ("software", "ソフトウェア"), ("user_comment", "コメント")):
@@ -658,12 +639,12 @@ class EditPanel(QWidget):
         for s in (self.d_days, self.d_hours, self.d_mins):
             r2.addWidget(s)
         dl.addWidget(self.d_none)
-        dl.addWidget(self.d_set)
+        dl.addLayout(with_help(self.d_set, META["date_set"]))
         dl.addLayout(r1)
-        dl.addWidget(self.d_shift)
+        dl.addLayout(with_help(self.d_shift, META["date_shift"]))
         dl.addLayout(r2)
         self.d_mtime = QCheckBox("ファイルの更新日時も撮影日時に合わせる")
-        dl.addWidget(self.d_mtime)
+        dl.addLayout(with_help(self.d_mtime, META["mtime"]))
         lay.addWidget(dbox)
         note = QLabel("※ JPEG は画像を再圧縮せずメタデータだけ書き換えます(見た目の編集をしない場合)。\n"
                       "   PNG / WebP / HEIC / AVIF も対応。GIF・BMP などは対応外です。")
@@ -689,15 +670,15 @@ class EditPanel(QWidget):
         r = QHBoxLayout()
         r.addWidget(QLabel("   接尾辞"))
         r.addWidget(self.o_suffix_t)
-        bl.addWidget(self.o_suffix)
+        bl.addLayout(with_help(self.o_suffix, OUT["suffix"]))
         bl.addLayout(r)
-        bl.addWidget(self.o_folder)
+        bl.addLayout(with_help(self.o_folder, OUT["folder"]))
         r = QHBoxLayout()
         r.addWidget(QLabel("   フォルダ名"))
         r.addWidget(self.o_folder_t)
         bl.addLayout(r)
-        bl.addWidget(self.o_over)
-        bl.addWidget(self.o_backup)
+        bl.addLayout(with_help(self.o_over, OUT["over"]))
+        bl.addLayout(with_help(self.o_backup, OUT["backup"]))
         lay.addWidget(box)
         box2 = QGroupBox("形式・画質")
         f = QFormLayout(box2)
@@ -709,8 +690,8 @@ class EditPanel(QWidget):
         self.o_q = QSpinBox()
         self.o_q.setRange(1, 100)
         self.o_q.setValue(92)
-        f.addRow("変換先", self.o_conv)
-        f.addRow("JPEG/WebP/HEIC 画質", self.o_q)
+        f.addRow(help_label("変換先", OUT["convert"]), self.o_conv)
+        f.addRow(help_label("JPEG/WebP/HEIC 画質", OUT["quality"]), self.o_q)
         lay.addWidget(box2)
         lay.addStretch(1)
         self.o_over.toggled.connect(self._over_toggled)

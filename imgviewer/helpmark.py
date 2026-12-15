@@ -2,7 +2,8 @@
 
 使い方:
     help_label("角度", "細かく回して…")      → 項目名 + マーク(QFormLayout の左側に)
-    with_help(チェックボックス, "説明")       → 部品 + マーク(右側の行に)
+    with_help(チェックボックス, "説明")       → 部品 + マーク(横並びのレイアウト)
+    HelpMark("説明")                        → マークだけ(横並びの行に足す)
 """
 from __future__ import annotations
 
@@ -74,9 +75,19 @@ def help_label(text: str, tip: str) -> QWidget:
     return w
 
 
-def with_help(widget: QWidget, tip: str) -> QWidget:
-    """部品の右にヘルプマークを置いた行。"""
-    return _row(widget, HelpMark(tip), stretch=True)
+def with_help(widget: QWidget, tip: str) -> QHBoxLayout:
+    """部品の右にヘルプマークを置いた横並び(レイアウト)。
+
+    部品を別のウィジェットに入れないので、丸いボタン(QRadioButton)の連動が切れない。
+    QFormLayout.addRow("", …) や QVBoxLayout.addLayout(…) にそのまま渡す。
+    """
+    lay = QHBoxLayout()
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(3)
+    lay.addWidget(widget)
+    lay.addWidget(HelpMark(tip))
+    lay.addStretch(1)
+    return lay
 
 
 def marks_in(widget: QWidget) -> list[HelpMark]:

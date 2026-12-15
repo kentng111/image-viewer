@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QListWidgetItem, QMenu, QMessageBox, QProgressDialog, QPushButton, QRadioButton,
                                QScrollArea, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
+from .icons import themed
 from .ops import EditParams
 from .pdfexport import (PAGE_SIZES, TOKEN_HELP, PdfOptions, Section, build_document, export_pdf, make_loader,
                         page_size_mm, print_document, render_preview, setup_printer)
@@ -102,8 +103,12 @@ class PdfExportDialog(QDialog):
         self.preview = ScaledLabel()
         self.preview.setObjectName("previewBox")
         self.preview.setMinimumSize(320, 320)
-        self.b_prev = QToolButton(text="◀")
-        self.b_next = QToolButton(text="▶")
+        self.b_prev = QToolButton()
+        self.b_next = QToolButton()
+        themed(self.b_prev, "chevron-left", "text", 16)
+        themed(self.b_next, "chevron-right", "text", 16)
+        self.b_prev.setToolTip("前のページ (ホイール上)")
+        self.b_next.setToolTip("次のページ (ホイール下)")
         self.b_prev.clicked.connect(lambda: self._goto(self.page_idx - 1))
         self.b_next.clicked.connect(lambda: self._goto(self.page_idx + 1))
         self.page_lbl = QLabel()
@@ -132,6 +137,8 @@ class PdfExportDialog(QDialog):
         b_reset.clicked.connect(self.reset_options)
         b_close = QPushButton("閉じる")
         b_close.clicked.connect(self.reject)
+        for b, ic in ((self.b_print, "printer"), (b_reset, "reset")):     # 青い「書き出す」は文字だけ(灰色が見えにくい)
+            themed(b, ic, "text", 15)
         bottom = QHBoxLayout()
         bottom.addWidget(b_reset)
         bottom.addStretch(1)
@@ -187,7 +194,9 @@ class PdfExportDialog(QDialog):
         return e
 
     def _insert_button(self) -> QToolButton:
-        b = QToolButton(text="＋ 項目を挿入")
+        b = QToolButton(text="項目を挿入")
+        themed(b, "plus", "text", 14)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         b.setToolTip("最後にクリックした入力欄のカーソル位置に項目を挿入します")
         b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         m = QMenu(b)

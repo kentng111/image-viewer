@@ -355,7 +355,7 @@ class ThumbPane(QWidget):
         foot = None
         if mode == "full":
             foot = QHBoxLayout()
-            foot.addWidget(QLabel("🔍"))
+            foot.addWidget(self._size_icon())
             foot.addWidget(self.size_slider)
             foot.addStretch(1)
             foot.addWidget(self.count_lbl)
@@ -363,7 +363,7 @@ class ThumbPane(QWidget):
             self.search.setFixedWidth(150)
             self.row1.addWidget(self.sort_box)
             self.row1.addWidget(self.search)
-            self.row1.addWidget(QLabel("🔍"))
+            self.row1.addWidget(self._size_icon())
             self.row1.addWidget(self.size_slider)
             self.row1.addWidget(self.count_lbl)
 
@@ -475,6 +475,17 @@ class ThumbPane(QWidget):
         self.header.setProperty("active", on)
         self.header.style().unpolish(self.header)
         self.header.style().polish(self.header)
+
+    def _size_icon(self) -> QToolButton:
+        """サムネイルの大きさスライダーの目印(押せないアイコン。テーマ色に追従)。"""
+        from .icons import themed
+        b = QToolButton()
+        b.setAutoRaise(True)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        b.setToolTip("サムネイルの大きさ")
+        themed(b, "image", "muted", 15)
+        return b
 
     def tool_button(self, icon: str, tip: str, slot=None) -> QToolButton:
         b = QToolButton()
@@ -675,7 +686,7 @@ class FolderPane(ThumbPane):
         self.sub_menu.aboutToShow.connect(self._fill_sub)
         self.b_sub.setMenu(self.sub_menu)
         self.b_open = self.tool_button("folder-open", "フォルダを選ぶ…", self.choose)
-        self.b_ref = self.tool_button("refresh", "更新", lambda: self.refresh())
+        self.b_ref = self.tool_button("refresh", "更新 (F5)", lambda: self.refresh())
         for b in (self.b_up, self.b_sub, self.b_open, self.b_ref):
             self.row1.addWidget(b)
         self.watcher = QFileSystemWatcher(self)
@@ -831,10 +842,10 @@ class StripPane(FolderPane):
         self.tabs.setObjectName("folderTabs")
         self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.tabCloseRequested.connect(self._tab_close)
-        self.b_add = self.tool_button("plus", "フォルダを新しいタブで開く", self.add_tab_dialog)
+        self.b_add = self.tool_button("plus", "フォルダを新しいタブで開く (Ctrl+T)", self.add_tab_dialog)
         self.b_tree = self.tool_button("folder", "クイックアクセスの表示/非表示", None)
         self.b_tree.setCheckable(True)
-        self.b_open.setToolTip("このタブのフォルダを変更")
+        self.b_open.setToolTip("このタブのフォルダを変更 (Ctrl+O)")
 
         # 表示形式
         self.view_box = QComboBox()

@@ -24,10 +24,15 @@ class ToolbarEditor(QWidget):
         self.cur = QListWidget()
         for w in (self.avail, self.cur):
             w.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
-        b_add, b_rm = QPushButton("追加 →"), QPushButton("← 外す")
+        b_add, b_rm = QPushButton("追加"), QPushButton("外す")
         b_sep = QPushButton("区切り線を追加")
-        b_up, b_dn = QPushButton("↑ 上へ"), QPushButton("↓ 下へ")
+        b_up, b_dn = QPushButton("上へ"), QPushButton("下へ")
         b_def = QPushButton("初期設定に戻す")
+        from .icons import themed
+        for b, ic in ((b_add, "chevron-right"), (b_rm, "chevron-left"), (b_sep, "minus"), (b_up, "up"),
+                      (b_dn, "down"), (b_def, "reset")):
+            themed(b, ic, "text", 15)
+        b_add.setLayoutDirection(Qt.LayoutDirection.RightToLeft)     # 「追加 >」の向きに
         b_add.clicked.connect(self._add)
         b_rm.clicked.connect(self._remove)
         b_sep.clicked.connect(lambda: self._insert("|"))

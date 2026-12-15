@@ -412,16 +412,17 @@ class GroupBoard(QWidget):
         bar.setSpacing(6)
         title = QLabel("グループ設定")
         title.setObjectName("paneTitle")
-        self.b_new = QPushButton("＋ 新規グループ")
+        self.b_new = QPushButton("新規グループ")
+        self.b_new.setToolTip("新しいグループを作る (Ctrl+G)")
         self.b_new.clicked.connect(ctx.new_group)
-        self.b_auto = QPushButton("自動でグループ分け ▾")
+        self.b_auto = QPushButton("自動でグループ分け")
         am = QMenu(self.b_auto)
         ctx._fill_auto_menu(am)
         self.b_auto.setMenu(am)
         self.b_export = QPushButton("グループからフォルダを作成…")
         self.b_export.clicked.connect(lambda: ctx.create_folders())
 
-        self.b_sort = QPushButton("グループを並べ替え ▾")
+        self.b_sort = QPushButton("グループを並べ替え")
         sm = QMenu(self.b_sort)
         for t, k in GROUP_SORTS:
             sm.addAction(t, lambda k=k: ctx.store.sort_groups(k))
@@ -437,6 +438,11 @@ class GroupBoard(QWidget):
         self.b_close_all.clicked.connect(ctx.close_all_groups)
         self.b_restore = QPushButton("閉じたグループを戻す")
         self.b_restore.clicked.connect(ctx.restore_groups)
+        from .icons import themed
+        for b, ic in ((self.b_new, "plus"), (self.b_auto, "wand"), (self.b_export, "folder-plus"),
+                      (self.b_sort, "sort"), (self.b_min_all, "collapse"), (self.b_exp_all, "expand"),
+                      (self.b_close_all, "x"), (self.b_restore, "undo")):
+            themed(b, ic, "text", 15)
 
         bar.addWidget(title)
         bar.addSpacing(6)

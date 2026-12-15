@@ -35,27 +35,6 @@ from .viewer import ImageView
 TAB_PREVIEW, TAB_GROUP, TAB_EDIT = 0, 1, 2
 TABS = (("プレビュー", "image"), ("グループ", "layers"), ("編集", "edit"))
 
-SHORTCUTS = """\
-Ctrl+1 / Ctrl+2 / Ctrl+3   プレビュー / グループ / 編集 タブへ切り替え
-Ctrl+O           フォルダを開く(今のタブで)
-Ctrl+T           フォルダを新しいタブで開く
-F5               更新
-F2               一括リネーム
-Ctrl+E           編集タブへ
-Ctrl+B           下部の画像一覧を隠す/表示(境界のダブルクリックでも可)
-Ctrl+G           新規グループ
-Del              フォルダ一覧:ごみ箱へ移動 / グループ内:グループから外す(元ファイルは残る)
-Ctrl+P           PDF に書き出し
-Ctrl+Z           直前のリネームを元に戻す
-Ctrl+A           すべて選択
-← →              プレビュー:前の画像 / 次の画像
-Enter / ダブルクリック  拡大ビューア(←→前後 / ホイール拡大 / F 全画面)
-Ctrl+,           設定
-F1               このヘルプ
-
-グループタブ: 下のフォルダ一覧から画像をグループへドラッグ&ドロップ。
-空いている場所へドロップすると「新規グループ」を自動で作ります。
-ツールバーを右クリックすると、表示形式やカスタマイズを変更できます。"""
 
 class GripHandle(QSplitterHandle):
     """つかめることが分かる、点のグリップ付きの分割ハンドル。ダブルクリックで下部の表示/非表示。"""
@@ -290,10 +269,12 @@ class MainWindow(QMainWindow):
     def _def(self, ident, text, icon, slot, shortcut=None, tip=None):
         a = QAction(text, self)
         a.setProperty("icon_name", icon)
-        a.setToolTip(tip or text)
+        tip = (tip or text).rstrip("…")
         a.triggered.connect(lambda _c=False: slot())
         if shortcut:
             a.setShortcut(shortcut)
+            tip += f"  ({QKeySequence(shortcut).toString(QKeySequence.SequenceFormat.NativeText)})"
+        a.setToolTip(tip)
         self._actions[ident] = a
         return a
 
@@ -455,7 +436,8 @@ class MainWindow(QMainWindow):
             self.apply_prefs(self.prefs)
 
     def show_shortcuts(self):
-        QMessageBox.information(self, "ショートカット一覧", SHORTCUTS)
+        from .shortcut_dialog import ShortcutDialog
+        ShortcutDialog(self, self._actions).exec()
 
     # ================================================================ バージョン・更新
     def show_about(self):
@@ -522,6 +504,11 @@ class MainWindow(QMainWindow):
         themed(b_next, "chevron-right", "text", 16)
         b_next.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         b_fit, b_100, b_big = QPushButton("全体表示"), QPushButton("等倍"), QPushButton("拡大ビューア")
+        for b, ic in ((b_fit, "fit"), (b_100, "zoom-in"), (b_big, "expand")):
+            themed(b, ic, "text", 15)
+        b_prev.setToolTip("前の画像 (←)")
+        b_next.setToolTip("次の画像 (→)")
+        b_big.setToolTip("拡大ビューアで開く (Enter / ダブルクリック)")
         b_prev.clicked.connect(lambda: self.step_selection(-1))
         b_next.clicked.connect(lambda: self.step_selection(1))
         b_fit.clicked.connect(lambda: self.view.fit_now())

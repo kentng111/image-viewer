@@ -321,6 +321,10 @@ class MainWindow(QMainWindow):
         d("settings", "設定", "settings", self.open_settings, "Ctrl+,")
         d("customize_toolbar", "ツールバー編集", "palette", lambda: self.open_settings(2))
         d("shortcuts", "ショートカット一覧", "keyboard", self.show_shortcuts, "F1")
+        d("slideshow", "スライドショー", "play", self.start_slideshow, "F11",
+          "スライドショー(一覧に見えている画像を、選んでいる画像から全画面で)")
+        d("find_similar", "似た画像・同じ画像を探す…", "similar", self.find_similar, "Ctrl+D",
+          "似た画像・同じ画像を探す(今のフォルダ)")
         d("check_update", "更新を確認…", "refresh", self.show_update, None, "GitHub に新しいバージョンがあるか確認")
         d("about", "バージョン情報", "info", self.show_about)
         d("toggle_strip", "下部の画像一覧を隠す/表示", "down", self.toggle_strip, "Ctrl+B")
@@ -383,7 +387,7 @@ class MainWindow(QMainWindow):
         f.addSeparator()
         f.addAction("終了", self.close)
         e = mb.addMenu("編集(&E)")
-        for i in ("rename", "undo", None, "move", "copy", "delete", None, "select_all"):
+        for i in ("rename", "undo", None, "move", "copy", "delete", None, "select_all", None, "find_similar"):
             e.addAction(A(i)) if i else e.addSeparator()
         lm = mb.addMenu("ラベル(&L)")
         self._fill_label_menu(lm)
@@ -391,7 +395,7 @@ class MainWindow(QMainWindow):
         for i in ("group_new", "group_add", "group_remove", None, "auto_group", "create_folders"):
             g.addAction(A(i)) if i else g.addSeparator()
         v = mb.addMenu("表示(&V)")
-        for i in ("tab_preview", "tab_group", "tab_edit", None, "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
+        for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", None, "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
             v.addAction(A(i)) if i else v.addSeparator()
         h = mb.addMenu("ヘルプ(&H)")
         h.addAction(A("shortcuts"))
@@ -736,7 +740,10 @@ class MainWindow(QMainWindow):
             rows.append(("評価", stars_text(self.labels.rating_of(p))))
         if self.labels.color_of(p):
             rows.append(("色タグ", COLOR_NAME[self.labels.color_of(p)]))
-        rows += read_metadata(p)
+        try:
+            rows += read_metadata(p)
+        except OSError:      # 表示の直前にエクスプローラーで消された・移されたとき
+            rows.append(("状態", "ファイルが見つかりません"))
         self.meta.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
             self.meta.setItem(r, 0, QTableWidgetItem(k))
@@ -787,6 +794,37 @@ class MainWindow(QMainWindow):
         if paths:
             from .viewer import ViewerDialog
             ViewerDialog(paths, idx, self).exec()
+
+    def start_slideshow(self):
+        """一覧に見えている画像(絞り込み・並び順どおり)を、選んでいる画像から全画面で。"""
+        pane = self.active or self.strip
+        files = list(pane.shown)
+        if not files:
+            QMessageBox.information(self, "スライドショー", "一覧に画像がありません。")
+            return
+        sel = pane.selected_paths()
+        start = files.index(sel[0]) if sel and sel[0] in files else 0
+        from .slideshow import Slideshow, clamp_interval
+        self.slideshow = Slideshow(files, start, clamp_interval(self.settings.value("slideshow_interval")),
+                                   self.settings, None)
+        self.slideshow.destroyed.connect(lambda *_: setattr(self, "slideshow", None))
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            self.slideshow.resize(1280, 800)
+            self.slideshow.show()
+        else:
+            self.slideshow.showFullScreen()
+        self.slideshow.activateWindow()
+
+    def find_similar(self):
+        folder = self.strip.folder
+        if not folder or not Path(folder).is_dir():
+            QMessageBox.information(self, "似た画像を探す", "先にフォルダを開いてください。")
+            return
+        from .dupdialog import DuplicateDialog
+        self.dup_dialog = DuplicateDialog(self, folder)
+        self.dup_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.dup_dialog.destroyed.connect(lambda *_: setattr(self, "dup_dialog", None))
+        self.dup_dialog.show()
 
     def open_viewer_selected(self):
         pane = self.active or self.strip
@@ -893,8 +931,16 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(self, "ごみ箱へ移動", f"{len(sel)} 件をごみ箱へ移動しますか?\n\n{names}"
                                     ) != QMessageBox.StandardButton.Yes:
                 return
+        gone, failed = self.trash_files(sel)
+        if failed:
+            QMessageBox.warning(self, "削除できませんでした", "\n".join(failed[:10]))
+        else:
+            self.statusBar().showMessage(f"{len(gone)} 件をごみ箱へ移動しました", 5000)
+
+    def trash_files(self, paths: list[Path]) -> tuple[list[Path], list[str]]:
+        """ごみ箱へ移し(完全には消さない)、グループ・ラベルからも外して一覧を更新する。戻り値: (移せたもの, 失敗した名前)。"""
         failed, gone = [], []
-        for p in sel:
+        for p in paths:
             if QFile.moveToTrash(str(p)):
                 gone.append(p)
                 self.thumbs.invalidate(p)
@@ -904,10 +950,7 @@ class MainWindow(QMainWindow):
             self.store.forget(gone)
             self.labels.forget(gone)
         self.refresh_all(select=[])
-        if failed:
-            QMessageBox.warning(self, "削除できませんでした", "\n".join(failed[:10]))
-        else:
-            self.statusBar().showMessage(f"{len(gone)} 件をごみ箱へ移動しました", 5000)
+        return gone, failed
 
     def move_copy(self, move: bool):
         sel = self._need_selection()

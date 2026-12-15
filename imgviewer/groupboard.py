@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QSlider,
                                QToolButton, QVBoxLayout, QWidget)
@@ -480,9 +480,36 @@ class GroupBoard(QWidget):
         lay.addLayout(bar)
         lay.addWidget(self.scroll, 1)
 
+        # グループの画像があるフォルダを見張り、エクスプローラーで消す・名前を変えると表示に反映する
+        self.watcher = QFileSystemWatcher(self)
+        self._wt = QTimer(self, singleShot=True, interval=500)
+        self._wt.timeout.connect(self._folders_changed)
+        self.watcher.directoryChanged.connect(lambda _p: self._wt.start())
+
         ctx.store.changed.connect(lambda: QTimer.singleShot(0, self.sync))
         ctx.store.layout_changed.connect(self.relayout)
         self.sync()
+
+    def watched_dirs(self) -> set[str]:
+        st = self.ctx.store
+        return {str(Path(st.display[k]).parent) for k in st.assign if k in st.display}
+
+    def _update_watch(self):
+        want = {d for d in self.watched_dirs() if Path(d).is_dir()}
+        have = set(self.watcher.directories())
+        if have - want:
+            self.watcher.removePaths(list(have - want))
+        if want - have:
+            self.watcher.addPaths(list(want - have))
+
+    def _folders_changed(self):
+        for card in list(self.cards.values()):
+            try:
+                card.pane.refresh()
+                card.restyle()
+            except RuntimeError:
+                pass  # 破棄済み
+        self._update_watch()
 
     def sync(self):
         st = self.ctx.store
@@ -502,6 +529,7 @@ class GroupBoard(QWidget):
         for card in self.cards.values():
             card.restyle()
         self.relayout()
+        self._update_watch()
 
     def relayout(self):
         """並び順をストアの順にそろえる(丸ごと入れ直す)。"""

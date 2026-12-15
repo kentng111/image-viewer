@@ -247,7 +247,13 @@ def main():
         w.prefs = replace(w.prefs, confirm_delete=False)
         gone = st.shown[-1]
         st.select([gone])
-        w.do_delete()
+        from PySide6.QtCore import QFile
+        _orig_trash = QFile.moveToTrash           # 本物のごみ箱を散らかさない(その場で消して代わりにする)
+        QFile.moveToTrash = staticmethod(lambda p: (os.remove(p), True)[1])
+        try:
+            w.do_delete()
+        finally:
+            QFile.moveToTrash = _orig_trash
         pump(app, 500)
         assert not gone.exists() and gone not in st.paths
 

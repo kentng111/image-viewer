@@ -12,6 +12,8 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | `groupboard.py` / `groups.py` | グループのカード画面 / グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`) |
 | `labels.py` / `label_widgets.py` | 色タグ・星の保存(`labels.json`、`MainWindow.labels`)/ 情報欄の星・色をクリックする欄。一覧の描画・絞り込みは `panes.py`(`_compose`・`set_filter`) |
 | `dialogs.py` / `rename.py` / `ops.py` | 一括リネーム・編集パネル / 名前の組み立て / 画像の編集・メタデータ |
+| `slideshow.py` | スライドショー(全画面。間隔は設定 `slideshow_interval`) |
+| `dupfind.py` / `dupdialog.py` | 同じ画像(SHA-1)・似た画像(dHash 64 ビット)を探す計算 / その画面(別スレッドで探す。ごみ箱へは `MainWindow.trash_files`) |
 | `pdfdialog.py` / `pdfexport.py` | PDF 書き出し・印刷の画面 / ページ組み立て |
 | `icons.py` | 線画の SVG アイコン(`svg_icon(name)`、`themed(widget, name)` でテーマ色に追従) |
 | `theme.py` / `settings_dialog.py` / `appsettings.py` | 外観・設定。設定は QSettings(`IMGVIEWER_INI` でテスト用 INI に切り替え) |
@@ -38,7 +40,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 - `.bat` は CRLF(`.gitattributes` で固定)、`.ps1` は ASCII のみ。
 - ボタンは記号(▾ ◀ ＋ など)ではなく `themed(ボタン, アイコン名, "text"/"muted", 大きさ)` で線のアイコンを付ける(テーマ色に追従)。青い主ボタンにはアイコンを付けない。
 - テストでは本物のレジストリ(`Software\Classes`)に書かない(`SettingsDialog.SHELL_ROOT` / `classes_root` にテスト用の場所)。二重起動のテストは `IMGVIEWER_INSTANCE` で名前を分ける。
-- テストは本物の保存場所に書かない(`IMGVIEWER_DATA` でグループ・ラベルの保存先を一時フォルダに)。
+- テストは本物の保存場所に書かない(`IMGVIEWER_DATA` でグループ・ラベルの保存先を一時フォルダに)。本物のごみ箱にも入れない(`QFile.moveToTrash` を差し替える)。
 - テストは画面を出さない(`QT_QPA_PLATFORM=offscreen`)。テスト中は起動時の更新確認をしない(`IMGVIEWER_INI` があれば止める)。
 - exe を作り直す前に ImageViewer.exe が起動していないか確認する。
 
@@ -52,4 +54,5 @@ python tests/test_updater.py   # 自動更新(ネットワークなし)
 python tests/test_ui.py        # アイコン・説明・ショートカット一覧
 python tests/test_windows.py   # 右クリック登録(テスト用の場所)・二重起動
 python tests/test_labels.py    # 色タグ・評価・絞り込み
+python tests/test_stage4.py    # スライドショー・似た画像探し・フォルダの自動更新
 ```

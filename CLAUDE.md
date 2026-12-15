@@ -10,6 +10,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | `mainwindow.py` | メイン画面。アクションは `_build_actions` の `d(id, 文字, アイコン名, 処理, キー, 説明)`、メニューは `_build_menu` |
 | `panes.py` | 下部のフォルダ一覧(タブ・ツリー・表示形式)、サムネイル生成 `ThumbService` |
 | `groupboard.py` / `groups.py` | グループのカード画面 / グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`) |
+| `labels.py` / `label_widgets.py` | 色タグ・星の保存(`labels.json`、`MainWindow.labels`)/ 情報欄の星・色をクリックする欄。一覧の描画・絞り込みは `panes.py`(`_compose`・`set_filter`) |
 | `dialogs.py` / `rename.py` / `ops.py` | 一括リネーム・編集パネル / 名前の組み立て / 画像の編集・メタデータ |
 | `pdfdialog.py` / `pdfexport.py` | PDF 書き出し・印刷の画面 / ページ組み立て |
 | `icons.py` | 線画の SVG アイコン(`svg_icon(name)`、`themed(widget, name)` でテーマ色に追従) |
@@ -37,6 +38,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 - `.bat` は CRLF(`.gitattributes` で固定)、`.ps1` は ASCII のみ。
 - ボタンは記号(▾ ◀ ＋ など)ではなく `themed(ボタン, アイコン名, "text"/"muted", 大きさ)` で線のアイコンを付ける(テーマ色に追従)。青い主ボタンにはアイコンを付けない。
 - テストでは本物のレジストリ(`Software\Classes`)に書かない(`SettingsDialog.SHELL_ROOT` / `classes_root` にテスト用の場所)。二重起動のテストは `IMGVIEWER_INSTANCE` で名前を分ける。
+- テストは本物の保存場所に書かない(`IMGVIEWER_DATA` でグループ・ラベルの保存先を一時フォルダに)。
 - テストは画面を出さない(`QT_QPA_PLATFORM=offscreen`)。テスト中は起動時の更新確認をしない(`IMGVIEWER_INI` があれば止める)。
 - exe を作り直す前に ImageViewer.exe が起動していないか確認する。
 
@@ -49,4 +51,5 @@ python tests/test_gui.py       # GUI スモークテスト(offscreen)
 python tests/test_updater.py   # 自動更新(ネットワークなし)
 python tests/test_ui.py        # アイコン・説明・ショートカット一覧
 python tests/test_windows.py   # 右クリック登録(テスト用の場所)・二重起動
+python tests/test_labels.py    # 色タグ・評価・絞り込み
 ```

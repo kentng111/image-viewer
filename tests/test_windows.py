@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["IMGVIEWER_INI"] = os.path.join(tempfile.mkdtemp(), "t.ini")
+os.environ["IMGVIEWER_DATA"] = tempfile.mkdtemp()      # グループ・ラベルの保存先も本物と分ける
 os.environ["IMGVIEWER_INSTANCE"] = "-test-" + uuid.uuid4().hex[:8]     # 本物の起動中アプリとは別の名前
 sys.path.insert(0, str(ROOT))
 

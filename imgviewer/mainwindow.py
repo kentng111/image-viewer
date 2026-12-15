@@ -23,6 +23,7 @@ from .appsettings import app_settings
 from .dialogs import EditPanel, GroupFolderDialog, RenameDialog
 from .groupboard import GroupBoard
 from .groups import GroupStore
+from .labels import COLORS, LabelStore
 from .icons import app_icon, refresh_themed, set_themed_icon, svg_icon, themed
 from .ops import get_date_taken, read_metadata
 from .panes import ElidedLabel, StripPane, ThumbPane, ThumbService
@@ -134,6 +135,19 @@ class ModeRail(QWidget):
 OLD_TOOLBAR_IDS = {"new_folder_pane": "new_folder_tab"}
 
 
+def _dot_icon(color: str) -> QIcon:
+    """メニュー用の色の丸アイコン。"""
+    pm = QPixmap(32, 32)
+    pm.fill(Qt.GlobalColor.transparent)
+    pa = QPainter(pm)
+    pa.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pa.setPen(Qt.PenStyle.NoPen)
+    pa.setBrush(QColor(color))
+    pa.drawEllipse(4, 4, 24, 24)
+    pa.end()
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     update_found = Signal(str)
 
@@ -146,6 +160,7 @@ class MainWindow(QMainWindow):
         self.settings = app_settings()
         self.prefs = Prefs.load(self.settings)
         self.store = GroupStore()
+        self.labels = LabelStore()
         self.thumbs = ThumbService(self)
         self.undo_stack: list[list[tuple[Path, Path]]] = []
         self.closed_groups: list[list[dict]] = []
@@ -251,6 +266,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self.update_found.connect(self._on_update_found)
+        self.labels.changed.connect(self._labels_changed)
         QTimer.singleShot(3000, self._startup_update_check)
 
     # ================================================================ ペイン接続
@@ -311,6 +327,13 @@ class MainWindow(QMainWindow):
         d("tab_preview", "プレビュー", "image", lambda: self.tabbar.setCurrentIndex(TAB_PREVIEW), "Ctrl+1")
         d("tab_group", "グループ", "layers", lambda: self.tabbar.setCurrentIndex(TAB_GROUP), "Ctrl+2")
         d("tab_edit", "編集", "edit", lambda: self.tabbar.setCurrentIndex(TAB_EDIT), "Ctrl+3")
+        for n in range(1, 6):
+            d(f"rate_{n}", f"評価 {'★' * n}", "star", lambda n=n: self.set_rating(n), str(n))
+        d("rate_0", "評価を外す", "x", lambda: self.set_rating(0), "0")
+        for i, (key, name, _c) in enumerate(COLORS, 1):
+            d(f"color_{key}", f"色タグ: {name}", "tag", lambda key=key: self.toggle_color(key), f"Alt+{i}",
+              f"色タグ: {name}(もう一度で外す)")
+        d("color_none", "色タグを外す", "x", lambda: self.set_color(None), "Alt+0")
         self._actions["undo"].setEnabled(False)
 
     def act(self, ident) -> QAction:
@@ -331,8 +354,13 @@ class MainWindow(QMainWindow):
             if ident == "theme_toggle":
                 n = "sun" if self.mode == "dark" else "moon"
                 a.setText("ライトモードにする" if self.mode == "dark" else "ダークモードにする")
+            if a.property("dot_color"):          # 色タグは色の丸のまま
+                a.setIcon(_dot_icon(a.property("dot_color")))
+                continue
             a.setIcon(svg_icon(n, c))
         self.tabbar.set_icons(self.tk["muted"])
+        if getattr(self, "label_editor", None) is not None:
+            self.label_editor.set_muted(self.tk["muted"])
         refresh_themed(self.tk)
         alive = []
         for w, n in self._icon_widgets:
@@ -357,6 +385,8 @@ class MainWindow(QMainWindow):
         e = mb.addMenu("編集(&E)")
         for i in ("rename", "undo", None, "move", "copy", "delete", None, "select_all"):
             e.addAction(A(i)) if i else e.addSeparator()
+        lm = mb.addMenu("ラベル(&L)")
+        self._fill_label_menu(lm)
         g = mb.addMenu("グループ(&G)")
         for i in ("group_new", "group_add", "group_remove", None, "auto_group", "create_folders"):
             g.addAction(A(i)) if i else g.addSeparator()
@@ -538,6 +568,11 @@ class MainWindow(QMainWindow):
         t = QLabel("情報")
         t.setObjectName("paneTitle")
         rl.addWidget(t)
+        from .label_widgets import LabelEditor
+        self.label_editor = LabelEditor()
+        self.label_editor.ratingClicked.connect(self.set_rating)
+        self.label_editor.colorClicked.connect(self.set_color)
+        rl.addWidget(self.label_editor)
         rl.addWidget(self.meta, 1)
 
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -680,9 +715,11 @@ class MainWindow(QMainWindow):
             self.view_stack.setCurrentIndex(0)
             self.prev_name.set_full("")
             self.meta.setRowCount(0)
+            self.label_editor.set_state(0, None, enabled=False)
             return
         p = sel[0]
         self.prev_name.set_full(p.name + (f"  (他 {len(sel) - 1} 枚を選択中)" if len(sel) > 1 else ""))
+        self.label_editor.set_state(self.labels.rating_of(p), self.labels.color_of(p))
         try:
             self.view.set_image(load_qimage(p, 2600))
             self.view_stack.setCurrentIndex(1)
@@ -694,12 +731,57 @@ class MainWindow(QMainWindow):
         g = self.store.group_of(p)
         if g:
             rows.append(("グループ", g))
+        from .labels import COLOR_NAME, stars_text
+        if self.labels.rating_of(p):
+            rows.append(("評価", stars_text(self.labels.rating_of(p))))
+        if self.labels.color_of(p):
+            rows.append(("色タグ", COLOR_NAME[self.labels.color_of(p)]))
         rows += read_metadata(p)
         self.meta.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
             self.meta.setItem(r, 0, QTableWidgetItem(k))
             self.meta.setItem(r, 1, QTableWidgetItem(v))
         self.meta.resizeRowsToContents()
+
+    # ================================================================ 色タグ・評価
+    def _fill_label_menu(self, m: QMenu, submenus: bool = False):
+        from .labels import COLOR_HEX
+        rm = m.addMenu(svg_icon("star"), "評価") if submenus else m
+        for n in range(5, 0, -1):
+            rm.addAction(self.act(f"rate_{n}"))
+        rm.addAction(self.act("rate_0"))
+        if not submenus:
+            m.addSeparator()
+        cm = m.addMenu(svg_icon("tag"), "色タグ") if submenus else m
+        for key, _name, _c in COLORS:
+            a = self.act(f"color_{key}")
+            a.setProperty("dot_color", COLOR_HEX[key])
+            a.setIcon(_dot_icon(COLOR_HEX[key]))
+            cm.addAction(a)
+        cm.addAction(self.act("color_none"))
+
+    def _label_targets(self) -> list[Path]:
+        # 入力欄で数字を打つときは、入力欄がキーを先に受け取るのでここまで来ない(テスト済み)
+        return self.selected_paths()
+
+    def set_rating(self, n: int):
+        sel = self._label_targets()
+        if sel:
+            self.labels.set_rating(sel, n)
+            self.statusBar().showMessage(f"{len(sel)} 枚の評価を{'外しました' if not n else '★' * n + ' にしました'}", 4000)
+
+    def toggle_color(self, key: str):
+        sel = self._label_targets()
+        if sel:
+            self.labels.toggle_color(sel, key)
+
+    def set_color(self, key: str | None):
+        sel = self._label_targets()
+        if sel:
+            self.labels.set_color(sel, key)
+
+    def _labels_changed(self):
+        self._prev_timer.start()       # 情報欄を更新
 
     def _open_viewer(self, paths: list[Path], idx: int):
         if paths:
@@ -780,9 +862,11 @@ class MainWindow(QMainWindow):
         for src, dst in done:
             a, b = (src, dst) if forward else (dst, src)
             self.store.rename_file(a, b)
+            self.labels.rename_file(a, b)
             self.thumbs.move(a, b)
             newsel.append(b)
         self.store.save()
+        self.labels.save()
         self.refresh_all(select=newsel)
         self.statusBar().showMessage(f"{len(done)} 件の名前を{'変更' if forward else '元に戻'}しました", 5000)
 
@@ -818,6 +902,7 @@ class MainWindow(QMainWindow):
                 failed.append(p.name)
         if gone:
             self.store.forget(gone)
+            self.labels.forget(gone)
         self.refresh_all(select=[])
         if failed:
             QMessageBox.warning(self, "削除できませんでした", "\n".join(failed[:10]))
@@ -844,6 +929,7 @@ class MainWindow(QMainWindow):
                 if move:
                     shutil.move(str(p), str(dst))
                     self.store.rename_file(p, dst)
+                    self.labels.rename_file(p, dst)
                     self.thumbs.move(p, dst)
                 else:
                     shutil.copy2(p, dst)
@@ -851,6 +937,7 @@ class MainWindow(QMainWindow):
             except OSError as e:
                 errors.append(f"{p.name}: {e}")
         self.store.save()
+        self.labels.save()
         self.refresh_all(select=[])
         msg = f"{done} 件を{'移動' if move else 'コピー'}しました。"
         if errors:
@@ -1044,6 +1131,7 @@ class MainWindow(QMainWindow):
                     if move:
                         shutil.move(str(src), str(dst))
                         self.store.rename_file(src, dst)   # 移動後もグループ所属を保つ
+                        self.labels.rename_file(src, dst)
                         self.thumbs.move(src, dst)
                     else:
                         shutil.copy2(src, dst)
@@ -1051,6 +1139,7 @@ class MainWindow(QMainWindow):
                 except OSError as e:
                     errors.append(f"{src.name}: {e}")
         self.store.save()
+        self.labels.save()
         self.store.changed.emit()
         self.refresh_all(select=[])
         msg = f"{done} 枚を{'移動' if move else 'コピー'}しました。"
@@ -1123,6 +1212,8 @@ class MainWindow(QMainWindow):
                         lambda: self.unassign_selected())
         elif any(self.store.group_of(p) for p in sel):
             m.addAction(self.act("group_remove"))
+        m.addSeparator()
+        self._fill_label_menu(m, submenus=True)
         m.addSeparator()
         m.addAction(self.act("rename"))
         m.addAction("編集タブで編集", lambda: self.tabbar.setCurrentIndex(TAB_EDIT))

@@ -15,6 +15,11 @@ PALETTE = ["#e5534b", "#f0883e", "#d4a72c", "#57ab5a", "#39c5cf", "#539bf5", "#9
 
 
 def _data_dir() -> Path:
+    """保存先(%APPDATA%\\ImageViewerApp)。環境変数 IMGVIEWER_DATA があればそこ(テストで本物のデータを触らない)。"""
+    if os.environ.get("IMGVIEWER_DATA"):
+        d = Path(os.environ["IMGVIEWER_DATA"])
+        d.mkdir(parents=True, exist_ok=True)
+        return d
     base = os.environ.get("APPDATA") or str(Path.home() / ".config")
     d = Path(base) / "ImageViewerApp"
     d.mkdir(parents=True, exist_ok=True)

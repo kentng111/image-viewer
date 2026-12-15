@@ -9,6 +9,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["IMGVIEWER_INI"] = os.path.join(tempfile.mkdtemp(), "t.ini")
+os.environ["IMGVIEWER_DATA"] = tempfile.mkdtemp()      # グループ・ラベルの保存先も本物と分ける
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtWidgets import QApplication, QPushButton, QToolButton  # noqa: E402

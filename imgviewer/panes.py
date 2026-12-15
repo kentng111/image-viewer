@@ -19,7 +19,7 @@ from .icons import svg_icon
 from .qtutil import THUMB_SIZE, ThumbSignals, ThumbTask
 
 SORTS = (("名前", "name"), ("名前(逆)", "name_r"), ("更新日(新しい順)", "mtime_r"), ("更新日(古い順)", "mtime"),
-         ("サイズ(大きい順)", "size_r"), ("拡張子", "ext"), ("グループ順", "group"))
+         ("サイズ(大きい順)", "size_r"), ("拡張子", "ext"), ("グループ順", "group"), ("評価(高い順)", "rating_r"))
 MAX_CACHE = 1500
 
 
@@ -282,6 +282,19 @@ class ThumbPane(QWidget):
         self.search.setPlaceholderText("名前で絞り込み")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda: self.rebuild())
+        self.f_colors: set[str] = set()      # 色の絞り込み("none" = 色なし)。空 = 条件なし
+        self.f_min_rating = 0                # この星の数以上
+        self.f_unrated = False               # 評価なしだけ
+        self.b_filter = QToolButton()
+        self.b_filter.setAutoRaise(True)
+        self.b_filter.setCheckable(True)
+        self.b_filter.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.b_filter.setToolTip("色タグ・評価で絞り込み")
+        from .icons import themed
+        themed(self.b_filter, "filter", "muted", 16)
+        self.filter_menu = QMenu(self.b_filter)
+        self.filter_menu.aboutToShow.connect(self._fill_filter_menu)
+        self.b_filter.setMenu(self.filter_menu)
         self.header = None
         self.row1 = QHBoxLayout()
         self.row1.setSpacing(4)
@@ -298,6 +311,7 @@ class ThumbPane(QWidget):
                 row2.setSpacing(4)
                 row2.addWidget(self.sort_box)
                 row2.addWidget(self.search, 1)
+                row2.addWidget(self.b_filter)
                 hl.addLayout(row2)
 
         # ---- 一覧
@@ -319,8 +333,8 @@ class ThumbPane(QWidget):
         self.list.focused.connect(lambda: self.activated.emit(self))
         # 詳細表示(表)
         self.tree = DetailTree(self)
-        self.tree.setColumnCount(5)
-        self.tree.setHeaderLabels(["名前", "種類", "サイズ", "更新日時", "グループ"])
+        self.tree.setColumnCount(6)
+        self.tree.setHeaderLabels(["名前", "種類", "サイズ", "更新日時", "グループ", "評価"])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(True)
@@ -329,7 +343,7 @@ class ThumbPane(QWidget):
         hh = self.tree.header()
         hh.setStretchLastSection(False)
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for c in (1, 2, 3, 4):
+        for c in (1, 2, 3, 4, 5):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(
@@ -363,6 +377,7 @@ class ThumbPane(QWidget):
             self.search.setFixedWidth(150)
             self.row1.addWidget(self.sort_box)
             self.row1.addWidget(self.search)
+            self.row1.addWidget(self.b_filter)
             self.row1.addWidget(self._size_icon())
             self.row1.addWidget(self.size_slider)
             self.row1.addWidget(self.count_lbl)
@@ -378,8 +393,13 @@ class ThumbPane(QWidget):
         if foot:
             lay.addLayout(foot)
 
+        if self.b_filter.parent() is None:     # ヘッダのないパネル(グループのカード)では使わない
+            self.b_filter.setParent(self)
+            self.b_filter.hide()
         ctx.thumbs.loaded.connect(self._thumb_loaded)
         ctx.store.changed.connect(self._store_changed)
+        if getattr(ctx, "labels", None) is not None:
+            ctx.labels.changed.connect(self._labels_changed)
         self.set_view_mode(self.view_mode, initial=True)
 
     # ---- サブクラスが実装
@@ -440,6 +460,16 @@ class ThumbPane(QWidget):
                 pm.fill(QColor(store.color(g)))
                 it.setIcon(4, QIcon(pm))
             it.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            lab = self._labels()
+            if lab is not None:
+                from .labels import COLOR_HEX, COLOR_NAME, stars_text
+                it.setText(5, stars_text(lab.rating_of(p)))
+                c = lab.color_of(p)
+                if c:
+                    pm = QPixmap(14, 14)
+                    pm.fill(QColor(COLOR_HEX[c]))
+                    it.setIcon(5, QIcon(pm))
+                    it.setToolTip(5, "色タグ: " + COLOR_NAME[c])
             t.addTopLevelItem(it)
             self.tree_items[str(p)] = it
         t.blockSignals(False)
@@ -533,6 +563,9 @@ class ThumbPane(QWidget):
             return sorted(files, key=lambda p: st[p].st_size, reverse=True)
         if k == "ext":
             return sorted(files, key=lambda p: (p.suffix.lower(), nk(p.name)))
+        if k == "rating_r" and self._labels() is not None:
+            lab = self._labels()
+            return sorted(files, key=lambda p: (-lab.rating_of(p), nk(p.name)))
         if k == "group":
             order = list(self.ctx.store.groups)
 
@@ -548,6 +581,10 @@ class ThumbPane(QWidget):
         want = {str(p) for p in select}
         q = self.search.text().strip().lower()
         files = [p for p in self.paths if not q or q in p.name.lower()]
+        lab = self._labels()
+        if lab is not None and self.filter_active():
+            files = [p for p in files if lab.matches(p, self.f_colors, self.f_min_rating, self.f_unrated)]
+        self._sync_filter_button()
         self.shown = self._sorted(files)
         self.list.blockSignals(True)
         self.list.setUpdatesEnabled(False)
@@ -591,11 +628,20 @@ class ThumbPane(QWidget):
         st = self.st.get(p)
         img = self.ctx.thumbs.get(p, st.st_mtime_ns) if st else None
         g = self.ctx.store.group_of(p) if self.show_tags else None
-        it.setIcon(QIcon(self._compose(img, g)))
+        lab = self._labels()
+        color = lab.color_of(p) if lab is not None else None
+        rating = lab.rating_of(p) if lab is not None else 0
+        it.setIcon(QIcon(self._compose(img, g, color, rating)))
         tip = f"{p}\n{st.st_size / 1024:,.0f} KB" if st else str(p)
         gg = self.ctx.store.group_of(p)
         if gg:
             tip += f"\nグループ: {gg}"
+        if rating or color:
+            from .labels import COLOR_NAME, stars_text
+            if rating:
+                tip += f"\n評価: {stars_text(rating)}"
+            if color:
+                tip += f"\n色タグ: {COLOR_NAME[color]}"
         it.setToolTip(tip)
 
     def _thumb_loaded(self, path: str):
@@ -609,7 +655,8 @@ class ThumbPane(QWidget):
             except RuntimeError:
                 pass
 
-    def _compose(self, img: QImage | None, group: str | None) -> QPixmap:
+    def _compose(self, img: QImage | None, group: str | None, color: str | None = None,
+                 rating: int = 0) -> QPixmap:
         S = THUMB_SIZE
         pm = QPixmap(S, S)
         pm.fill(Qt.GlobalColor.transparent)
@@ -633,8 +680,104 @@ class ThumbPane(QWidget):
             p.setBrush(col)
             p.setPen(QPen(QColor("white"), 6))
             p.drawEllipse(dot)
+        if color:   # 下端に色タグの帯
+            from .labels import COLOR_HEX
+            h = max(14, S // 14)
+            bar = QRect(r.left(), r.bottom() - h + 1, r.width(), h)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(COLOR_HEX[color]))
+            p.drawRect(bar)
+        if rating:  # 下の中央に星(暗い下地)
+            f = QFont()
+            f.setPixelSize(max(18, S // 9))
+            p.setFont(f)
+            txt = "★" * rating
+            fm = p.fontMetrics()
+            w, h = fm.horizontalAdvance(txt) + 16, fm.height() + 4
+            off = (max(14, S // 14) + 4) if color else 6
+            pill = QRect(r.center().x() - w // 2, r.bottom() - off - h, w, h)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 150))
+            p.drawRoundedRect(pill, h // 2, h // 2)
+            p.setPen(QColor("#ffd34d"))
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, txt)
         p.end()
         return pm
+
+    # ---- 色タグ・評価
+    def _labels(self):
+        return getattr(self.ctx, "labels", None)
+
+    def _labels_changed(self):
+        QTimer.singleShot(0, self._after_labels_change)
+
+    def _after_labels_change(self):
+        try:
+            self.rebuild()
+        except RuntimeError:
+            pass  # 破棄済み
+
+    def filter_active(self) -> bool:
+        return bool(self.f_colors) or self.f_min_rating > 0 or self.f_unrated
+
+    def set_filter(self, colors=None, min_rating=None, unrated=None):
+        if colors is not None:
+            self.f_colors = set(colors)
+        if min_rating is not None:
+            self.f_min_rating = min_rating
+            if min_rating:
+                self.f_unrated = False
+        if unrated is not None:
+            self.f_unrated = unrated
+            if unrated:
+                self.f_min_rating = 0
+        self.rebuild()
+
+    def _sync_filter_button(self):
+        from .labels import COLOR_NAME
+        on = self.filter_active()
+        self.b_filter.setChecked(on)
+        parts = []
+        if self.f_colors:
+            parts.append("色: " + "・".join("色なし" if c == "none" else COLOR_NAME.get(c, c)
+                                             for c in sorted(self.f_colors)))
+        if self.f_min_rating:
+            parts.append(f"★{self.f_min_rating} 以上")
+        if self.f_unrated:
+            parts.append("評価なし")
+        self.b_filter.setToolTip("色タグ・評価で絞り込み" + (f"(今: {'、'.join(parts)})" if parts else ""))
+
+    def _fill_filter_menu(self):
+        from .labels import COLOR_HEX, COLORS
+        m = self.filter_menu
+        m.clear()
+        t = m.addAction("色タグ")
+        t.setEnabled(False)
+        for key, name, _c in COLORS + (("none", "色なし", ""),):
+            a = m.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(key in self.f_colors)
+            if key in COLOR_HEX:
+                pm = QPixmap(16, 16)
+                pm.fill(QColor(COLOR_HEX[key]))
+                a.setIcon(QIcon(pm))
+            a.toggled.connect(lambda on, k=key: self.set_filter(
+                colors=(self.f_colors | {k}) if on else (self.f_colors - {k})))
+        m.addSeparator()
+        t2 = m.addAction("評価")
+        t2.setEnabled(False)
+        for n, text in ((0, "すべて"), (1, "★1 以上"), (2, "★2 以上"), (3, "★3 以上"), (4, "★4 以上"), (5, "★5")):
+            a = m.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(not self.f_unrated and self.f_min_rating == n)
+            a.triggered.connect(lambda _c=False, n=n: self.set_filter(min_rating=n, unrated=False))
+        a = m.addAction("評価なし")
+        a.setCheckable(True)
+        a.setChecked(self.f_unrated)
+        a.triggered.connect(lambda _c=False: self.set_filter(unrated=True))
+        m.addSeparator()
+        clr = m.addAction("絞り込みを解除", lambda: self.set_filter(colors=set(), min_rating=0, unrated=False))
+        clr.setEnabled(self.filter_active())
 
     # ---- 選択
     def selected_paths(self) -> list[Path]:

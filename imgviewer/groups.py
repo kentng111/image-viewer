@@ -5,8 +5,11 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -33,6 +36,8 @@ def key_of(p: Path | str) -> str:
 class GroupStore(QObject):
     changed = Signal()
     layout_changed = Signal()     # 並び順・表示設定だけが変わった(中身は同じ)
+    history_pushed = Signal()     # 元に戻せる変更が 1 つ増えた
+    UNDO_MAX = 50
 
     def __init__(self, path: Path | None = None):
         super().__init__()
@@ -42,7 +47,11 @@ class GroupStore(QObject):
         self.display: dict[str, str] = {}     # 正規化パス -> 実パス(表示・復元用)
         self.meta: dict[str, dict] = {}       # グループ名 -> 表示設定(view/size/sort/collapsed/width/height/parent)
         self.extra: dict = {}                 # 全体の設定(並べ方 layout、フォルダ作成の作成先 folder_base など)
+        self.undo: list[dict] = []            # 変更する前の状態(新しいものが最後)
+        self._quiet = 0
+        self._last_push = 0.0
         self.load()
+        self._base = self._state()
 
     # --- 永続化
     def load(self):
@@ -59,7 +68,59 @@ class GroupStore(QObject):
         except (OSError, ValueError):
             pass
 
+    # --- 元に戻す(グループの中身・名前・色・順番・親子。表示の設定は対象外)
+    def _state(self) -> dict:
+        return {"groups": dict(self.groups), "assign": dict(self.assign), "display": dict(self.display),
+                "meta": copy.deepcopy(self.meta)}
+
+    @staticmethod
+    def _key(st: dict):
+        parents = tuple(sorted((g, m.get("parent")) for g, m in st["meta"].items() if m.get("parent")))
+        return tuple(st["groups"].items()), tuple(sorted(st["assign"].items())), parents
+
+    def _track(self):
+        cur = self._state()
+        if not self._quiet and self._key(cur) != self._key(self._base):
+            now = time.monotonic()
+            # 続けざまの変更(作る → 入れる、ドラッグ中の並べ替え)は 1 回分にまとめる
+            if not (self.undo and now - self._last_push < 0.8):
+                self.undo.append(self._base)
+                del self.undo[:-self.UNDO_MAX]
+                self.history_pushed.emit()
+            self._last_push = now
+        self._base = cur
+
+    @contextmanager
+    def quiet(self):
+        """ファイルの移動・名前の変更に合わせた更新など、「元に戻す」に積まない変更。"""
+        self._quiet += 1
+        try:
+            yield
+        finally:
+            self._quiet -= 1
+            self._base = self._state()
+
+    def undo_last(self) -> bool:
+        if not self.undo:
+            return False
+        st = self.undo.pop()
+        keep = {g: {k: v for k, v in m.items() if k != "parent"} for g, m in self.meta.items()}
+        self.groups = dict(st["groups"])
+        self.assign = dict(st["assign"])
+        self.display = dict(st["display"])
+        self.meta = copy.deepcopy(st["meta"])
+        for g, m in keep.items():                     # 表示の設定(幅・大きさなど)は今のものを残す
+            if g in self.groups:
+                self.meta.setdefault(g, {}).update(m)
+        with self.quiet():
+            self.save()
+        self._last_push = 0.0
+        self.changed.emit()
+        self.layout_changed.emit()
+        return True
+
     def save(self):
+        self._track()
         try:
             self.path.write_text(json.dumps({"groups": self.groups, "meta": self.meta, "extra": self.extra,
                                              "assign": {self.display[k]: g for k, g in self.assign.items()}},

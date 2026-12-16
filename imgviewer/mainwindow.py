@@ -166,9 +166,11 @@ class MainWindow(QMainWindow):
         self.settings = app_settings()
         self.prefs = Prefs.load(self.settings)
         self.store = GroupStore()
+        self.store.history_pushed.connect(lambda: self._push_history("groups"))
         self.labels = LabelStore()
         self.thumbs = ThumbService(self)
         self.undo_stack: list[list[tuple[Path, Path]]] = []
+        self.history: list[str] = []          # 元に戻す順: "rename" / "groups"
         self.closed_groups: list[list[dict]] = []
         self.board = None
         self.active: ThumbPane | None = None
@@ -313,7 +315,8 @@ class MainWindow(QMainWindow):
         d("refresh", "更新", "refresh", self.refresh_all, "F5")
         d("rename", "一括リネーム", "rename", self.do_rename, "F2")
         d("edit", "編集タブへ", "edit", lambda: self.tabbar.setCurrentIndex(TAB_EDIT), "Ctrl+E")
-        d("undo", "リネーム取消", "undo", self.undo_rename, "Ctrl+Z", "直前のリネームを元に戻す")
+        d("undo", "元に戻す", "undo", self.undo_last, "Ctrl+Z",
+          "直前の操作を元に戻す(リネーム・グループへの追加/移動/新規作成/名前の変更/閉じる など)")
         d("delete", "削除", "trash", self.do_delete, "Del",
           "フォルダ一覧:ごみ箱へ移動 / グループ内:グループから外す(元ファイルは残る)")
         d("move", "移動…", "move", lambda: self.move_copy(True), None, "別のフォルダへ移動")
@@ -343,6 +346,10 @@ class MainWindow(QMainWindow):
           None, "評価・色タグを写真の XMP に書き出す(Lightroom・Bridge・エクスプローラーで見える)")
         d("xmp_import", "写真から評価・色タグを読み込む(XMP)", "down", lambda: self.import_xmp(),
           None, "写真の XMP(Lightroom などで付けたもの)から評価・色タグを読み込む")
+        d("photo_map", "撮影場所をまとめて地図で見る", "external", lambda: self.show_photo_map(), None,
+          "選んだ画像(選んでいなければ一覧の画像)の撮影場所を 1 枚の地図に出す(ブラウザで開く)")
+        d("export_kml", "撮影場所を KML に書き出す(Google マイマップ用)…", "save", lambda: self.export_kml(), None,
+          "撮影場所を KML ファイルに。Google マイマップ(無料)に読み込むと Google の地図で見られる")
         d("compare", "並べて比べる", "compare", self.compare_selected, "Ctrl+K",
           "選んだ 2〜4 枚を並べて比べる(ズーム・位置が連動)")
         d("cull", "ふるい分け", "cull", self.start_cull, "Ctrl+J",
@@ -410,6 +417,7 @@ class MainWindow(QMainWindow):
             f.addAction(A(i))
         f.addSeparator()
         f.addAction(A("export_pdf"))
+        f.addAction(A("export_kml"))
         f.addSeparator()
         f.addAction("終了", self.close)
         e = mb.addMenu("編集(&E)")
@@ -432,6 +440,7 @@ class MainWindow(QMainWindow):
         v.addAction(self.act_videos)
         for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", "compare", "cull", None, "simple_preview", "toggle_strip"):
             v.addAction(A(i)) if i else v.addSeparator()
+        v.addAction(A("photo_map"))
         sm = v.addMenu("画像一覧の位置")
         from PySide6.QtGui import QActionGroup
         self._side_group = QActionGroup(self)
@@ -1116,6 +1125,56 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl(url))
         return url
 
+    def _map_spots(self, paths):
+        from . import formats
+        from .photomap import collect
+        paths = formats.images_only(list(paths) if paths else (self.selected_paths() if len(self.selected_paths()) > 1
+                                                                else list(self.strip.shown)))
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            spots = collect(paths)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not spots:
+            QMessageBox.information(self, "撮影場所", f"{len(paths)} 枚の中に、位置情報(GPS)のある画像がありません。")
+        return spots, len(paths)
+
+    def _map_title(self) -> str:
+        return f"撮影場所 - {self.strip.folder.name}" if self.strip.folder else "撮影場所"
+
+    def show_photo_map(self, paths=None) -> Path | None:
+        """複数の画像の撮影場所を 1 枚の地図ページにしてブラウザで開く(OpenStreetMap。キー不要)。"""
+        from .photomap import write_html
+        spots, n = self._map_spots(paths)
+        if not spots:
+            return None
+        f = write_html(spots, self._map_title())
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+        self.statusBar().showMessage(f"{n} 枚のうち {len(spots)} 枚の撮影場所を地図に出しました", 6000)
+        return f
+
+    def export_kml(self, paths=None) -> Path | None:
+        """撮影場所を KML に書き出す。Google マイマップの「インポート」で読み込める。"""
+        from .photomap import build_kml
+        spots, n = self._map_spots(paths)
+        if not spots:
+            return None
+        start = str((self.strip.folder or Path.home()) / "撮影場所.kml")
+        fn, _ = QFileDialog.getSaveFileName(self, "KML に書き出す", start, "KML (*.kml)")
+        if not fn:
+            return None
+        out = Path(fn)
+        try:
+            out.write_text(build_kml(spots, self._map_title()), encoding="utf-8")
+        except OSError as e:
+            QMessageBox.warning(self, "書き出せません", str(e))
+            return None
+        QMessageBox.information(self, "KML に書き出しました",
+                                f"{len(spots)} か所を書き出しました。\n\n"
+                                "Google マップで見るには: Google マイマップ(mymaps.google.com)で新しい地図を作り、"
+                                "「インポート」からこのファイルを選びます(無料)。")
+        return out
+
     # ================================================================ 探す
     def open_search(self):
         from .searchdialog import SearchDialog
@@ -1239,34 +1298,65 @@ class MainWindow(QMainWindow):
         if dlg.exec() != RenameDialog.DialogCode.Accepted or not dlg.renamed:
             return
         self.undo_stack.append(dlg.renamed)
-        self.act("undo").setEnabled(True)
+        self._push_history("rename")
         self._after_rename(dlg.renamed, True)
 
-    def undo_rename(self):
+    # ================================================================ 元に戻す
+    def _push_history(self, kind: str):
+        self.history.append(kind)
+        del self.history[:-100]
+        self._sync_undo()
+
+    def _sync_undo(self):
+        if "undo" not in getattr(self, "_actions", {}):
+            return
+        a = self.act("undo")
+        if not self.history:
+            a.setEnabled(False)
+            a.setText("元に戻す")
+            return
+        a.setEnabled(True)
+        a.setText("元に戻す: " + {"rename": "リネーム", "groups": "グループの変更"}[self.history[-1]])
+
+    def undo_last(self):
         if (w := self._text_focus()):
             w.undo()
             return
+        while self.history:
+            kind = self.history.pop()
+            if kind == "rename" and self.undo_stack:
+                self.history.append(kind)
+                if self.undo_rename():
+                    self.history.pop()
+                break
+            if kind == "groups" and self.store.undo_last():
+                self.statusBar().showMessage("グループの変更を元に戻しました", 5000)
+                break
+        self._sync_undo()
+
+    def undo_rename(self) -> bool:
         if not self.undo_stack:
-            return
+            return False
         done = self.undo_stack[-1]
         try:
             undo_renames(done)
         except Exception as e:
             QMessageBox.critical(self, "元に戻せません", str(e))
-            return
+            return False
         self.undo_stack.pop()
-        self.act("undo").setEnabled(bool(self.undo_stack))
         self._after_rename(done, False)
+        return True
 
     def _after_rename(self, done, forward: bool):
         newsel = []
-        for src, dst in done:
-            a, b = (src, dst) if forward else (dst, src)
-            self.store.rename_file(a, b)
-            self.labels.rename_file(a, b)
-            self.thumbs.move(a, b)
-            newsel.append(b)
-        self.store.save()
+        with self.store.quiet():
+            for src, dst in done:
+                a, b = (src, dst) if forward else (dst, src)
+                self.store.rename_file(a, b)
+                self.labels.rename_file(a, b)
+                self.thumbs.move(a, b)
+                newsel.append(b)
+            self.store.save()
         self.labels.save()
         self.refresh_all(select=newsel)
         self.statusBar().showMessage(f"{len(done)} 件の名前を{'変更' if forward else '元に戻'}しました", 5000)
@@ -1310,7 +1400,8 @@ class MainWindow(QMainWindow):
             else:
                 failed.append(p.name)
         if gone:
-            self.store.forget(gone)
+            with self.store.quiet():          # ファイルが無いので、グループだけ戻しても意味がない
+                self.store.forget(gone)
             self.labels.forget(gone)
         self.refresh_all(select=[])
         return gone, failed
@@ -1342,7 +1433,8 @@ class MainWindow(QMainWindow):
                 done += 1
             except OSError as e:
                 errors.append(f"{p.name}: {e}")
-        self.store.save()
+        with self.store.quiet():
+            self.store.save()
         self.labels.save()
         self.refresh_all(select=[])
         msg = f"{done} 件を{'移動' if move else 'コピー'}しました。"
@@ -1608,7 +1700,8 @@ class MainWindow(QMainWindow):
                 d = d.parent
         st.extra["folder_base"] = str(base)
         st.extra["made_dirs"] = sorted(m for m in made if Path(m).is_dir())
-        st.save()
+        with st.quiet():          # ファイルを動かしたので、グループだけ戻すことはしない
+            st.save()
         self.labels.save()
         st.changed.emit()
         self.refresh_all(select=[])
@@ -1702,7 +1795,10 @@ class MainWindow(QMainWindow):
             m.addAction(self.act("delete").icon(), "ごみ箱へ移動", self.do_delete)
         m.addSeparator()
         from .photoextras import gps_of
-        if gps_of(sel[0]):
+        if len(sel) > 1:
+            m.addAction(svg_icon("external"), "撮影場所をまとめて地図で見る", lambda: self.show_photo_map(sel))
+            m.addAction(svg_icon("save"), "撮影場所を KML に書き出す(Google マイマップ用)…", lambda: self.export_kml(sel))
+        elif gps_of(sel[0]):
             m.addAction(svg_icon("external"), "撮影場所を地図で開く", lambda: self.open_map(sel[0]))
         m.addAction("エクスプローラーで表示", self.reveal)
         m.addAction("既定のアプリで開く", self.open_external)

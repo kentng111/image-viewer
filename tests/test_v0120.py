@@ -337,6 +337,104 @@ def test_pdf_group_order():
     d.close()
 
 
+# ------------------------------------------------------------------ ④ 元に戻す
+def test_undo_groups_and_rename():
+    import time
+    root = TMP / "undo"
+    imgs = make_images(root, 4)
+    w = _window(root)
+    try:
+        st = w.store
+        undo = w.act("undo")
+        assert not undo.isEnabled()
+        st.ensure("G")
+        st.set(imgs[:2], "G")                      # 作る + 入れる = 1 回分
+        time.sleep(0.9)
+        assert undo.isEnabled() and "グループ" in undo.text()
+        st.set(imgs[:1], None)                     # 外す
+        time.sleep(0.9)
+        st.ensure("H")
+        st.set(imgs[1:2], "H")                     # 別のグループへ移す
+        time.sleep(0.9)
+        st.rename_group("H", "H2")
+        time.sleep(0.9)
+        # 表示の設定(大きさ)は元に戻す対象にしない
+        n = len(w.history)
+        st.set_meta("G", size=120)
+        assert len(w.history) == n
+        w.undo_last()                              # 名前の変更を戻す
+        assert "H" in st.groups and "H2" not in st.groups
+        w.undo_last()                              # H を作って移したのを戻す
+        assert "H" not in st.groups and st.group_of(imgs[1]) == "G"
+        assert st.get_meta("G", "size") == 120     # 表示の設定は残る
+        w.undo_last()                              # 外したのを戻す
+        assert st.group_of(imgs[0]) == "G"
+        w.undo_last()                              # 作ったのを戻す
+        assert "G" not in st.groups
+        assert not undo.isEnabled()
+        # リネームとグループの変更が混ざっても、新しい順に戻る
+        from imgviewer.rename import RenameOptions, apply_plans, build_plans
+        st.ensure("K")
+        st.set(imgs[2:3], "K")
+        time.sleep(0.9)
+        plans = build_plans([imgs[3]], RenameOptions(prefix="x_"), {})
+        done = apply_plans(plans)
+        w.undo_stack.append(done)
+        w._push_history("rename")
+        w._after_rename(done, True)
+        assert (root / "x_img3.png").exists() and "リネーム" in undo.text()
+        w.undo_last()
+        assert imgs[3].exists() and not (root / "x_img3.png").exists()
+        assert "グループ" in undo.text()
+        w.undo_last()
+        assert "K" not in st.groups
+    finally:
+        w.close()
+
+
+def _gps_jpeg(path, lat, lon):
+    import piexif
+
+    def rational(v):
+        d = int(v)
+        m = int((v - d) * 60)
+        s = round(((v - d) * 60 - m) * 60 * 100)
+        return ((d, 1), (m, 1), (s, 100))
+    exif = {"0th": {}, "Exif": {}, "GPS": {
+        piexif.GPSIFD.GPSLatitudeRef: b"N" if lat >= 0 else b"S", piexif.GPSIFD.GPSLatitude: rational(abs(lat)),
+        piexif.GPSIFD.GPSLongitudeRef: b"E" if lon >= 0 else b"W", piexif.GPSIFD.GPSLongitude: rational(abs(lon))}}
+    Image.new("RGB", (60, 40), (90, 120, 200)).save(path, quality=90, exif=piexif.dump(exif))
+    return Path(path)
+
+
+def test_photo_map():
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    root = TMP / "map"
+    root.mkdir()
+    a = _gps_jpeg(root / "tokyo&1.jpg", 35.6812, 139.7671)
+    b = _gps_jpeg(root / "osaka.jpg", 34.7025, 135.4959)
+    c = make_images(root / "nogps", 1)[0]
+    w = _window(root)
+    opened, msgs = [], []
+    orig = (QDesktopServices.openUrl, QFileDialog.getSaveFileName, QMessageBox.information)
+    QDesktopServices.openUrl = staticmethod(lambda u: opened.append(u) or True)
+    QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(root / "out.kml"), ""))
+    QMessageBox.information = staticmethod(lambda *a, **k: msgs.append(a[2] if len(a) > 2 else ""))
+    try:
+        f = w.show_photo_map([a, b, c])
+        assert f and f.exists() and opened
+        html = f.read_text(encoding="utf-8")
+        assert "osaka.jpg" in html and "35.6812" in html and "google.com/maps" in html
+        out = w.export_kml([a, b, c])
+        k = out.read_text(encoding="utf-8")
+        assert k.count("<Placemark>") == 2 and "139.7671,35.6812" in k and "tokyo&amp;1.jpg" in k
+        assert w.show_photo_map([c]) is None and msgs                       # 位置情報なし
+    finally:
+        QDesktopServices.openUrl, QFileDialog.getSaveFileName, QMessageBox.information = orig
+        w.close()
+
+
 if __name__ == "__main__":
     n = 0
     for name, fn in list(globals().items()):

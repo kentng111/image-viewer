@@ -8,11 +8,12 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | ファイル | 役割 |
 |---|---|
 | `mainwindow.py` | メイン画面。アクションは `_build_actions` の `d(id, 文字, アイコン名, 処理, キー, 説明)`、メニューは `_build_menu` |
-| `panes.py` | 下部のフォルダ一覧(タブ・ツリー・表示形式)、サムネイル生成 `ThumbService` |
-| `groupboard.py` / `groups.py` | グループのカード画面 / グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`) |
+| `panes.py` | 下部のフォルダ一覧(タブ・フォルダの木 `FolderTree`・表示形式・サブフォルダの行 `FOLDER_ROLE`・戻る/進むはタブごと)、サムネイル生成 `ThumbService`。置き場所は `MainWindow.set_strip_side`(下/左/右) |
+| `groupboard.py` / `groups.py` | グループのカード画面(横/縦並び、子は親カードの `kids` に縦に)/ グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`。親子は meta の `parent`、全体設定は `extra`)。元に戻すは `GroupStore.save` が直前の状態を自動で積む(表示の設定は対象外。ファイルを動かす処理は `store.quiet()` で囲む) |
 | `labels.py` / `label_widgets.py` | 色タグ・星の保存(`labels.json`、`MainWindow.labels`)/ 情報欄の星・色をクリックする欄。一覧の描画・絞り込みは `panes.py`(`_compose`・`set_filter`) |
 | `dialogs.py` / `rename.py` / `ops.py` | 一括リネーム・編集パネル / 名前の組み立て / 画像の編集・メタデータ |
 | `video.py` / `searchdialog.py` | 動画のサムネイル(`FrameGrabber`、QtMultimedia を初めて動画が来たときに読む)・再生(`VideoPanel`)/ フォルダをまたいだ検索(別スレッド) |
+| `photomap.py` | 複数の撮影場所: 地図ページ(Leaflet + OSM、ブラウザで開く)/ KML(Google マイマップ用) |
 | `xmp.py` / `photoextras.py` | 評価・色タグの XMP(JPEG の APP1 だけ書き換え、ほかは .xmp。オレンジ⇔Yellow)/ GPS・地図の URL・色の分布 |
 | `sidebyside.py` / `cull.py` | 並べて比べる(ズームは「全体表示に対する倍率」と「画像に対する中心の割合」で連動)/ ふるい分け |
 | `shotinfo.py` / `editpresets.py` | 撮影日・カメラ(EXIF、更新時刻ごとにキャッシュ)/ 一括編集の設定(見た目・メタ・保存方法。古い形式も読む) |
@@ -47,6 +48,8 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 - ボタンは記号(▾ ◀ ＋ など)ではなく `themed(ボタン, アイコン名, "text"/"muted", 大きさ)` で線のアイコンを付ける(テーマ色に追従)。青い主ボタンにはアイコンを付けない。
 - テストでは本物のレジストリ(`Software\Classes`)に書かない(`SettingsDialog.SHELL_ROOT` / `classes_root` にテスト用の場所)。二重起動のテストは `IMGVIEWER_INSTANCE` で名前を分ける。
 - テストは本物の保存場所に書かない(`IMGVIEWER_DATA` でグループ・ラベルの保存先を一時フォルダに)。本物のごみ箱にも入れない(`QFile.moveToTrash` を差し替える)。
+- 元に戻すは `MainWindow.history`("rename" / "groups")の新しい順。ファイルを動かしてグループも直す処理は `with store.quiet():` で囲む(戻すとファイルとずれるため)。
+- テストで画像をダブルクリック相当にすると拡大ビューア(モーダル)で止まる → `open_requested` を外してから。
 - 別ウィンドウの画面(比べる・ふるい分け)は、開いたら `activateWindow()`。offscreen のテストでも使用中にしないと、メイン画面のキー(1〜5 など)が先に反応する。
 - offscreen ではクリップボードにデータを残したまま終わると落ちる(本物の画面では落ちない)→ テストの最後に `clipboard().clear()`。
 - 分かりにくい設定項目には `help_label` / `with_help` でヘルプマークを付け、説明文は `helptexts.py` に書く(短く、＋/− やオン/オフでどうなるかまで)。
@@ -72,4 +75,5 @@ python tests/test_v060.py      # 比べる・ふるい分け・撮影日・ク�
 python tests/test_v090.py      # ゆがみ補正(計算・編集パネルのタブ・プリセット)
 python tests/test_help.py      # ヘルプマーク(全画面の数・説明・ホバー・無効な枠の中)
 python tests/test_v070.py      # 外へのドラッグ・地図・色の分布・XMP・検索・動画と GIF(動画は tests/avi_writer.py で作る)
+python tests/test_v0120.py     # エクスプローラー風の一覧・置き場所・子グループ・縦並び・フォルダ作成の並べ直し・元に戻す・まとめて地図
 ```

@@ -166,14 +166,14 @@ def read_metadata(path: Path) -> list[tuple[str, str]]:
                 rows.append(("フレーム数", str(n)))
             ex = im.getexif()
             for tag, val in ex.items():
-                rows.append((_tag_name(tag), _fmt(val)))
+                rows.append((_tag_name(tag), _fmt(val, tag)))
             for ifd_id, ifd_name in ((0x8769, ""), (0x8825, "GPS")):
                 try:
                     sub = ex.get_ifd(ifd_id)
                 except Exception:
                     sub = {}
                 for tag, val in sub.items():
-                    rows.append((_tag_name(tag, ifd_name), _fmt(val)))
+                    rows.append((_tag_name(tag, ifd_name), _fmt(val, tag if not ifd_name else -1)))
             for k, v in im.info.items():
                 if isinstance(v, str) and k not in ("exif",):
                     rows.append((f"[{k}]", v[:200]))
@@ -185,15 +185,51 @@ def read_metadata(path: Path) -> list[tuple[str, str]]:
     return rows
 
 
-def _fmt(v) -> str:
-    if isinstance(v, bytes):
-        try:
-            s = v.decode("utf-8")
-            return s if len(s) < 200 else s[:200] + "…"
-        except Exception:
-            return f"<{len(v)} bytes>"
-    s = str(v)
+_COMPONENTS = {0: "", 1: "Y", 2: "Cb", 3: "Cr", 4: "R", 5: "G", 6: "B"}
+
+
+def _printable(s: str) -> bool:
+    return all(c.isprintable() or c in "\r\n\t" for c in s)
+
+
+def _cut(s: str) -> str:
     return s if len(s) < 200 else s[:200] + "…"
+
+
+def _fmt(v, tag: int = -1) -> str:
+    """EXIF の値を表示用の文字に。文字でない並び(制御文字を含むもの)は数字で見せる。"""
+    if isinstance(v, bytes):
+        if tag == 0x9101:   # ComponentsConfiguration: 1=Y 2=Cb 3=Cr ...
+            return " ".join(_COMPONENTS.get(b, str(b)) for b in v if b) or "-"
+        if tag in (0x9286, 0x9C9B, 0x9C9C, 0x9C9D, 0x9C9E, 0x9C9F):   # UserComment / XP 系
+            if tag == 0x9286:
+                head, body = v[:8], v[8:]
+                enc = "utf-16" if head.startswith(b"UNICODE") else ("shift_jis" if head.startswith(b"JIS") else "utf-8")
+            else:
+                body, enc = v, "utf-16-le"
+            try:
+                t = body.decode(enc, errors="replace").strip("\x00 ").strip()
+                if _printable(t):
+                    return _cut(t) or "(空)"
+            except Exception:
+                pass
+        try:
+            s = v.rstrip(b"\x00").decode("utf-8")
+            if s and _printable(s):
+                return _cut(s)
+        except Exception:
+            pass
+        if len(v) <= 16:
+            if all(48 <= b <= 57 for b in v):   # "0230" など
+                return v.decode()
+            return " ".join(str(b) for b in v)
+        return f"<{len(v)} bytes>"
+    if isinstance(v, tuple) and len(v) <= 16:
+        return ", ".join(_fmt(x) for x in v)
+    s = str(v).rstrip("\x00")
+    if not _printable(s):
+        s = "".join(c if c.isprintable() else "·" for c in s)
+    return _cut(s)
 
 
 def get_date_taken(path: Path) -> datetime | None:

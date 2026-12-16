@@ -225,6 +225,12 @@ class RenameDialog(QDialog):
         self.num_style.currentIndexChanged.connect(self._style_changed)
         self._style_changed()
         self._refresh()
+        # 開いたらすぐ一番上の入力欄(接頭辞)に打ち込めるように
+        self.prefix.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, lambda: (self.activateWindow(), self.prefix.setFocus(Qt.FocusReason.ActiveWindowFocusReason)))
 
     @staticmethod
     def _spin(v, lo, hi):

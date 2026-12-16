@@ -98,6 +98,7 @@ def ui_assets(t: dict, mode: str) -> dict:
     make("down", t["muted"], [(0.22, 0.38), (0.5, 0.64), (0.78, 0.38)])
     make("up", t["muted"], [(0.22, 0.62), (0.5, 0.36), (0.78, 0.62)])
     make("check", "#ffffff", [(0.2, 0.52), (0.42, 0.72), (0.8, 0.28)])
+    make("dash", "#ffffff", [(0.25, 0.5), (0.75, 0.5)])
     return out
 
 
@@ -156,9 +157,15 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-origin: border;
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({t['assets']['up']}); width: 10px; height: 10px; }}
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({t['assets']['down']}); width: 10px; height: 10px; }}
 QCheckBox, QRadioButton {{ spacing: 8px; }}
-QCheckBox::indicator {{ width: 16px; height: 16px; border: 1.5px solid {t['strong']}; border-radius: 5px; background: {t['base']}; }}
-QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {t['accent']}; }}
-QCheckBox::indicator:checked {{ background: {t['accent']}; border-color: {t['accent']}; image: url({t['assets']['check']}); }}
+QCheckBox::indicator, QGroupBox::indicator, QAbstractItemView::indicator {{
+    width: 15px; height: 15px; border: 1.5px solid {t['strong']}; border-radius: 4px; background: {t['base']}; image: none; }}
+QCheckBox::indicator:hover, QGroupBox::indicator:hover, QAbstractItemView::indicator:hover, QRadioButton::indicator:hover {{ border-color: {t['accent']}; }}
+QCheckBox::indicator:checked, QGroupBox::indicator:checked, QAbstractItemView::indicator:checked {{
+    background: {t['accent']}; border-color: {t['accent']}; image: url({t['assets']['check']}); }}
+QCheckBox::indicator:indeterminate, QAbstractItemView::indicator:indeterminate {{
+    background: {t['accent']}; border-color: {t['accent']}; image: url({t['assets']['dash']}); }}
+QCheckBox::indicator:disabled, QGroupBox::indicator:disabled, QAbstractItemView::indicator:disabled {{ border-color: {t['border']}; background: {t['bg']}; }}
+QCheckBox::indicator:checked:disabled, QGroupBox::indicator:checked:disabled {{ background: {t['strong']}; border-color: {t['strong']}; }}
 QRadioButton::indicator {{ width: 16px; height: 16px; border: 1.5px solid {t['strong']}; border-radius: 9px; background: {t['base']}; }}
 QRadioButton::indicator:checked {{ border: 5px solid {t['accent']}; background: white; }}
 QToolButton#tabClose {{ padding: 2px; border-radius: 5px; }}

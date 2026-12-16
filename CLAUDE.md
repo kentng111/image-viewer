@@ -9,11 +9,11 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 |---|---|
 | `mainwindow.py` | メイン画面。アクションは `_build_actions` の `d(id, 文字, アイコン名, 処理, キー, 説明)`、メニューは `_build_menu` |
 | `panes.py` | 下部のフォルダ一覧(タブ・フォルダの木 `FolderTree`・表示形式・サブフォルダの行 `FOLDER_ROLE`・戻る/進むはタブごと)、サムネイル生成 `ThumbService`。置き場所は `MainWindow.set_strip_side`(下/左/右) |
-| `groupboard.py` / `groups.py` | グループのカード画面(横/縦並び、子は親カードの `kids` に縦に)/ グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`。親子は meta の `parent`、全体設定は `extra`)。元に戻すは `GroupStore.save` が直前の状態を自動で積む(表示の設定は対象外。ファイルを動かす処理は `store.quiet()` で囲む) |
+| `groupboard.py` / `groups.py` | グループのカード画面(横/縦並び、子は親カードの `kids` に縦に。一覧は `fit_aspect`: 枠を写真の縦横比にして表示の大きさで描き直す・大きいときは `ThumbService.get_big`・幅いっぱいは meta `fit`)/ グループ情報の保存(`%APPDATA%\ImageViewerApp\groups.json`。親子は meta の `parent`、全体設定は `extra`)。元に戻すは `GroupStore.save` が直前の状態を自動で積む(表示の設定は対象外。ファイルを動かす処理は `store.quiet()` で囲む) |
 | `labels.py` / `label_widgets.py` | 色タグ・星の保存(`labels.json`、`MainWindow.labels`)/ 情報欄の星・色をクリックする欄。一覧の描画・絞り込みは `panes.py`(`_compose`・`set_filter`) |
 | `dialogs.py` / `rename.py` / `ops.py` | 一括リネーム・編集パネル / 名前の組み立て / 画像の編集・メタデータ |
 | `video.py` / `searchdialog.py` | 動画のサムネイル(`FrameGrabber`、QtMultimedia を初めて動画が来たときに読む)・再生(`VideoPanel`)/ フォルダをまたいだ検索(別スレッド) |
-| `photomap.py` | 複数の撮影場所: 地図ページ(Leaflet + OSM、ブラウザで開く)/ KML(Google マイマップ用) |
+| `photomap.py` | 複数の撮影場所: 地図ページ(Leaflet + Esri。OSM 本家・CARTO は file:// から断られる)/ KML(Google マイマップ用) |
 | `xmp.py` / `photoextras.py` | 評価・色タグの XMP(JPEG の APP1 だけ書き換え、ほかは .xmp。オレンジ⇔Yellow)/ GPS・地図の URL・色の分布 |
 | `sidebyside.py` / `cull.py` | 並べて比べる(ズームは「全体表示に対する倍率」と「画像に対する中心の割合」で連動)/ ふるい分け |
 | `shotinfo.py` / `editpresets.py` | 撮影日・カメラ(EXIF、更新時刻ごとにキャッシュ)/ 一括編集の設定(見た目・メタ・保存方法。古い形式も読む) |

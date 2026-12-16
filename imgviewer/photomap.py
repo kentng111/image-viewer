@@ -69,8 +69,18 @@ html, body {{ margin: 0; height: 100%; font-family: "Yu Gothic UI", "Meiryo", sa
 <script>
 const spots = {js};
 const map = L.map('map');
-L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-  maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }}).addTo(map);
+// OpenStreetMap 本家や CARTO は、PC 内のファイル(file://)から開くと配信を断るので、断らない配信元を使う
+const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+const layers = {{
+  '地図': L.tileLayer(esri + 'World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',
+    {{maxZoom: 19, attribution: 'Tiles &copy; Esri'}}),
+  '航空写真': L.tileLayer(esri + 'World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}',
+    {{maxZoom: 19, attribution: 'Tiles &copy; Esri, Maxar, Earthstar Geographics'}}),
+  'OpenStreetMap': L.tileLayer('https://tile.openstreetmap.de/{{z}}/{{x}}/{{y}}.png',
+    {{maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}}),
+}};
+layers['地図'].addTo(map);
+L.control.layers(layers).addTo(map);
 const esc = s => s.replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
 const markers = [];
 const list = document.getElementById('list');

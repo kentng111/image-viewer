@@ -257,6 +257,7 @@ QLabel#dropZone {{ border: 2px dashed {t['border']}; border-radius: 14px; color:
 QToolButton#cardMenu {{ padding: 2px 8px; }}
 QLabel#paneTitle {{ font-weight: 600; }}
 QLabel#muted {{ color: {t['muted']}; }}
+QGraphicsView#imageView {{ background: {t['bg_modes'][0]}; border: none; }}
 QLabel#previewBox {{ background: {t['base_a']}; border: 1px solid {t['border']}; border-radius: 8px; color: {t['muted']}; }}
 QFrame#paneHeader {{ background: {t['panel_a']}; border: 1px solid {t['border']}; border-radius: 8px; }}
 QFrame#paneHeader[active="true"] {{ border: 1px solid {t['accent']}; }}

@@ -232,7 +232,28 @@ def test_group_board():
         card.b_small.click()
         assert card.pane.size_slider.value() == 32
         card.b_large.click()
-        assert card.pane.size_slider.value() == 400
+        assert card.pane.size_slider.value() == 800
+        # 大きく表示するときは大きいサムネイルで描き直す・すき間は詰める
+        pane = card.pane
+        pane._update_ratio()
+        assert abs(pane._ratio - 0.75) < 0.02, pane._ratio      # 横長の写真なら枠も横長
+        assert pane.list.gridSize().width() == pane.list.iconSize().width() + 8
+        assert pane.list.gridSize().height() - pane.list.iconSize().height() <= pane.list.fontMetrics().lineSpacing() + 14
+        for _ in range(100):
+            app.processEvents()
+            if pane.items and all(pane.ctx.thumbs.big.get(k) for k in pane.items):
+                break
+            QTest.qWait(30)
+        pane._recompose()
+        it = next(iter(pane.items.values()))
+        assert it.icon().availableSizes()[0].width() > 256
+        # 幅いっぱい(1 列): つまみを動かすと解除
+        card.b_fit.click()
+        assert pane.fit_width and card.ctx.store.get_meta(card.group, "fit") is True
+        assert pane.list.gridSize().width() <= pane.list.width()
+        assert pane.thumb_size() > pane.list.width() - 60
+        card._set_size(82)
+        assert not pane.fit_width and not card.b_fit.isChecked()
         card.pane.size_slider.setValue(82)
         # 幅は広く・高さも変えられる
         card.set_width(1500)

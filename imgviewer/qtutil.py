@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QLabel, QSizePolicy
 from . import formats  # noqa: F401  (HEIF 登録)
 
 THUMB_SIZE = 256
+BIG_THUMB_SIZE = 1024       # グループのカードで大きく表示するとき用
 
 
 def pil_to_qimage(im: Image.Image) -> QImage:
@@ -40,17 +41,17 @@ class ThumbSignals(QObject):
 
 
 class ThumbTask(QRunnable):
-    def __init__(self, gen: int, path: Path, signals: ThumbSignals):
+    def __init__(self, gen, path: Path, signals: ThumbSignals, size: int = THUMB_SIZE):
         super().__init__()
-        self.gen, self.path, self.signals = gen, path, signals
+        self.gen, self.path, self.signals, self.size = gen, path, signals, size
 
     def run(self):
         try:
             if formats.is_video(self.path):
                 from .video import placeholder
-                img = placeholder(THUMB_SIZE, self.path.suffix)
+                img = placeholder(self.size, self.path.suffix)
             else:
-                img = load_qimage(self.path, THUMB_SIZE)
+                img = load_qimage(self.path, self.size)
         except Exception:
             img = QImage()
         try:

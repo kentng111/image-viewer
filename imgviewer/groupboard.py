@@ -20,7 +20,7 @@ RAIL_W = 44          # 最小化したときの細い幅
 MIN_W, MAX_W = 150, 4000
 MIN_H, MAX_H = 90, 3000
 CARD_H = 300         # 縦に並べたとき・子グループの一覧の高さ
-THUMB_MIN, THUMB_MAX = 32, 400
+THUMB_MIN, THUMB_MAX = 32, 800
 QWIDGETSIZE_MAX = 16777215
 CARD_VIEWS = tuple(v for v in VIEW_MODES if v[1] != "strip")
 WIDTHS = (("狭い", 200), ("標準", CARD_W), ("広い", 420), ("とても広い", 640), ("特大", 960))
@@ -30,9 +30,11 @@ GROUP_SORTS = (("名前順", "name"), ("名前の逆順", "name_r"), ("枚数が
 class CardPane(ThumbPane):
     """グループ 1 つぶんのサムネイル一覧(ヘッダなし)。"""
     kind = "card"
+    fit_aspect = True
 
     def __init__(self, ctx, group: str, card: "GroupCard"):
         super().__init__(ctx, accept_drop=True, mode="bare")
+        self.fit_width = bool(ctx.store.get_meta(group, "fit", False))
         self.group = group
         self.card = card
         self.show_tags = False          # カード内は全部同じグループなので丸マークは出さない
@@ -228,14 +230,20 @@ class GroupCard(QFrame):
         sl.setMinimumWidth(40)
         sl.setMaximumWidth(QWIDGETSIZE_MAX)
         sl.setToolTip("サムネイルの大きさ")
-        self.b_small = self._hbtn("image", f"いちばん小さく ({THUMB_MIN}px)", lambda: sl.setValue(THUMB_MIN), size=11)
-        self.b_large = self._hbtn("image", f"いちばん大きく ({THUMB_MAX}px)", lambda: sl.setValue(THUMB_MAX), size=19)
+        self.b_small = self._hbtn("image", f"いちばん小さく ({THUMB_MIN}px)", lambda: self._set_size(THUMB_MIN), size=11)
+        self.b_large = self._hbtn("image", f"いちばん大きく ({THUMB_MAX}px)", lambda: self._set_size(THUMB_MAX), size=19)
+        self.b_fit = self._hbtn("fit", "幅いっぱいに表示(1 列。カードの幅に合わせて大きさが変わる)",
+                                lambda: self._set_fit(self.b_fit.isChecked()), size=15)
+        self.b_fit.setCheckable(True)
+        self.b_fit.setChecked(self.pane.fit_width)
+        sl.actionTriggered.connect(lambda _a: self._set_fit(False))   # つまみを動かしたら幅いっぱいは解除
         vrow = QHBoxLayout()
         vrow.setContentsMargins(4, 0, 4, 0)
         vrow.setSpacing(2)
         vrow.addWidget(self.b_small)
         vrow.addWidget(sl, 1)
         vrow.addWidget(self.b_large)
+        vrow.addWidget(self.b_fit)
 
         self.body = QWidget()
         bl = QVBoxLayout(self.body)
@@ -295,6 +303,15 @@ class GroupCard(QFrame):
         lay.addWidget(self.grip)
         self.restyle()
         self._apply_collapsed()
+
+    def _set_size(self, v: int):
+        self._set_fit(False)
+        self.pane.size_slider.setValue(v)
+
+    def _set_fit(self, on: bool):
+        self.b_fit.setChecked(on)
+        self.pane.set_fit_width(on)
+        self.ctx.store.set_meta(self.group, fit=on)
 
     def _hbtn(self, icon, tip, slot, size=15):
         b = QToolButton()

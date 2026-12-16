@@ -16,12 +16,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileSystemModel
 
 from . import formats
 from .icons import svg_icon
-from .qtutil import THUMB_SIZE, ThumbSignals, ThumbTask
+from .qtutil import BIG_THUMB_SIZE, THUMB_SIZE, ThumbSignals, ThumbTask
 
 SORTS = (("名前", "name"), ("名前(逆)", "name_r"), ("更新日(新しい順)", "mtime_r"), ("更新日(古い順)", "mtime"),
          ("サイズ(大きい順)", "size_r"), ("拡張子", "ext"), ("グループ順", "group"), ("評価(高い順)", "rating_r"),
          ("撮影日(新しい順)", "shot_r"), ("撮影日(古い順)", "shot"))
 MAX_CACHE = 1500
+MAX_BIG_CACHE = 200          # 大きいサムネイル(グループのカードを大きく表示するとき)
 FOLDER_ROLE = Qt.ItemDataRole.UserRole + 7     # 一覧に並べたサブフォルダのパス
 _FOLDER_ICON = None
 
@@ -72,6 +73,8 @@ class ThumbService(QObject):
         super().__init__(parent)
         self.cache: OrderedDict[str, tuple[int, QImage]] = OrderedDict()
         self.pending: set[str] = set()
+        self.big: OrderedDict[str, tuple[int, QImage]] = OrderedDict()
+        self.pending_big: set[str] = set()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(max(2, min(8, os.cpu_count() or 4)))
         self.signals = ThumbSignals()
@@ -89,7 +92,26 @@ class ThumbService(QObject):
             self.pool.start(ThumbTask(mtime_ns, path, self.signals))
         return None
 
+    def get_big(self, path: Path, mtime_ns: int) -> QImage | None:
+        """大きいサムネイル(BIG_THUMB_SIZE)。まだなら読み込みを始めて None。動画は対象外。"""
+        k = str(path)
+        ent = self.big.get(k)
+        if ent and ent[0] == mtime_ns:
+            self.big.move_to_end(k)
+            return ent[1]
+        if k not in self.pending_big and not formats.is_video(path):
+            self.pending_big.add(k)
+            self.pool.start(ThumbTask(("big", mtime_ns), path, self.signals, BIG_THUMB_SIZE))
+        return None
+
     def _done(self, mtime_ns, path: str, img: QImage):
+        if isinstance(mtime_ns, tuple):          # 大きいサムネイル
+            self.pending_big.discard(path)
+            self.big[path] = (mtime_ns[1], img)
+            while len(self.big) > MAX_BIG_CACHE:
+                self.big.popitem(last=False)
+            self.loaded.emit(path)
+            return
         self.pending.discard(path)
         self.cache[path] = (mtime_ns, img)
         while len(self.cache) > MAX_CACHE:
@@ -111,11 +133,13 @@ class ThumbService(QObject):
 
     def invalidate(self, path: Path):
         self.cache.pop(str(path), None)
+        self.big.pop(str(path), None)
 
     def move(self, old: Path, new: Path):
-        ent = self.cache.pop(str(old), None)
-        if ent:
-            self.cache[str(new)] = ent
+        for c in (self.cache, self.big):
+            ent = c.pop(str(old), None)
+            if ent:
+                c[str(new)] = ent
 
     def shutdown(self):
         self.pool.clear()
@@ -322,9 +346,21 @@ class ThumbPane(QWidget):
     title_changed = Signal(object)
 
     kind = "base"
+    fit_aspect = False      # True: 枠の縦横比を写真に合わせ、表示する大きさで描き直す(グループのカード)
 
     def __init__(self, ctx, accept_drop: bool = False, mode: str = "full"):
         super().__init__()
+        self.fit_width = False    # True: 幅いっぱいに 1 列で表示(fit_aspect のパネルだけ)
+        self._ratio = 1.0         # 枠の 高さ / 幅
+        self._icon_px: QSize | None = None   # 描く大きさ(実ピクセル)。None なら従来の正方形
+        self._recompose_timer = QTimer(self)
+        self._recompose_timer.setSingleShot(True)
+        self._recompose_timer.setInterval(60)
+        self._recompose_timer.timeout.connect(self._recompose)
+        self._ratio_timer = QTimer(self)
+        self._ratio_timer.setSingleShot(True)
+        self._ratio_timer.setInterval(150)
+        self._ratio_timer.timeout.connect(self._update_ratio)
         self.mode = mode          # full / compact(横一列の帯) / bare(ヘッダなし)
         self.ctx = ctx
         self.paths: list[Path] = []
@@ -467,6 +503,13 @@ class ThumbPane(QWidget):
         if getattr(ctx, "labels", None) is not None:
             ctx.labels.changed.connect(self._labels_changed)
         self.set_view_mode(self.view_mode, initial=True)
+        self.list.installEventFilter(self)
+
+    def eventFilter(self, obj, e):
+        if obj is self.list and e.type() == e.Type.Resize and self.fit_width:
+            self._recompose_timer.start()
+            QTimer.singleShot(0, self.apply_view)
+        return super().eventFilter(obj, e)
 
     # ---- サブクラスが実装
     def source_paths(self) -> list[Path]:
@@ -743,19 +786,76 @@ class ThumbPane(QWidget):
         self.empty.setVisible(bool(txt))
         if self.view_mode == "detail":
             self._fill_tree()
+        if self.fit_aspect:
+            self._ratio_timer.start()
         self.selection_changed.emit(self)
 
+    def thumb_size(self) -> int:
+        """いまの表示の大きさ(幅)。幅いっぱいのときは一覧の幅から決める。"""
+        if self.fit_width and self.fit_aspect:
+            sb = self.list.style().pixelMetric(self.list.style().PixelMetric.PM_ScrollBarExtent)
+            return max(32, self.list.width() - 2 * self.list.frameWidth() - sb - 20)
+        return self.size_slider.value()
+
+    def set_fit_width(self, on: bool):
+        if self.fit_width != on:
+            self.fit_width = on
+            self.apply_view()
+
     def apply_view(self):
-        s = self.size_slider.value()
+        s = self.thumb_size()
         names = self.names_visible()
         if self.view_mode == "list":
             self.list.setIconSize(QSize(30, 30))
             self.list.setGridSize(QSize())
+        elif self.fit_aspect:
+            # 枠は写真の縦横比に合わせ、すき間は最小限(左右 8px、名前 1 行 + 上下 8px)
+            h = max(16, round(s * self._ratio))
+            self.list.setIconSize(QSize(s, h))
+            text_h = self.list.fontMetrics().lineSpacing() + 6 if names else 0
+            self.list.setGridSize(QSize(s + 8, h + text_h + 8))
         else:
             self.list.setIconSize(QSize(s, s))
             self.list.setGridSize(QSize(s + 18, s + (44 if names else 16)))
         for p, it in self.items.items():
             it.setText(Path(p).name if names else "")
+        if self.fit_aspect and self.view_mode != "list":
+            dpr = self.list.devicePixelRatioF() or 1.0
+            ic = self.list.iconSize()
+            px = QSize(round(ic.width() * dpr), round(ic.height() * dpr))
+            if px != self._icon_px:
+                self._icon_px = px
+                self._recompose_timer.start()
+
+    def _recompose(self):
+        try:
+            for p, it in self.items.items():
+                self._set_icon(it, Path(p))
+                ti = self.tree_items.get(p)
+                if ti is not None:
+                    ti.setIcon(0, it.icon())
+            # 枠の大きさは絵の大きさから決まるので、描き直したら並べ直す
+            self.list.doItemsLayout()
+        except RuntimeError:
+            pass
+
+    def _update_ratio(self):
+        """読み込めたサムネイルから枠の縦横比を決める(いちばん縦長の写真に合わせる)。"""
+        cache = self.ctx.thumbs.cache
+        rs = []
+        for p in self.shown:
+            ent = cache.get(str(p))
+            if ent and not ent[1].isNull() and ent[1].width() > 0:
+                rs.append(ent[1].height() / ent[1].width())
+        if not rs:
+            return
+        r = round(max(0.4, min(1.5, max(rs))), 3)
+        if abs(r - self._ratio) > 0.01:
+            self._ratio = r
+            try:
+                self.apply_view()
+            except RuntimeError:
+                pass
 
     def apply_prefs(self):
         self.apply_view()
@@ -764,11 +864,16 @@ class ThumbPane(QWidget):
     def _set_icon(self, it: QListWidgetItem, p: Path):
         st = self.st.get(p)
         img = self.ctx.thumbs.get(p, st.st_mtime_ns) if st else None
+        px = self._icon_px if self.fit_aspect and self.view_mode != "list" else None
+        if st and px is not None and max(px.width(), px.height()) > THUMB_SIZE:
+            big = self.ctx.thumbs.get_big(p, st.st_mtime_ns)
+            if big is not None and not big.isNull():
+                img = big
         g = self.ctx.store.group_of(p) if self.show_tags else None
         lab = self._labels()
         color = lab.color_of(p) if lab is not None else None
         rating = lab.rating_of(p) if lab is not None else 0
-        it.setIcon(QIcon(self._compose(img, g, color, rating)))
+        it.setIcon(QIcon(self._compose(img, g, color, rating, px)))
         tip = f"{p}\n{st.st_size / 1024:,.0f} KB" if st else str(p)
         gg = self.ctx.store.group_of(p)
         if gg:
@@ -783,6 +888,8 @@ class ThumbPane(QWidget):
 
     def _thumb_loaded(self, path: str):
         it = self.items.get(path)
+        if it is not None and self.fit_aspect:
+            self._ratio_timer.start()
         if it is not None:
             try:
                 self._set_icon(it, Path(path))
@@ -793,29 +900,38 @@ class ThumbPane(QWidget):
                 pass
 
     def _compose(self, img: QImage | None, group: str | None, color: str | None = None,
-                 rating: int = 0) -> QPixmap:
-        S = THUMB_SIZE
-        pm = QPixmap(S, S)
+                 rating: int = 0, px: QSize | None = None) -> QPixmap:
+        """サムネイルに印を重ねた絵。px なしは THUMB_SIZE の正方形、ありはその大きさ(拡大もする)。"""
+        if px is None:
+            W = H = S = THUMB_SIZE
+        else:
+            W, H = max(1, px.width()), max(1, px.height())
+            S = W                     # 印の大きさの基準(従来の正方形の 1 辺に相当)
+            if img is not None and not img.isNull() and (img.width() != W or img.height() > H):
+                img = img.scaled(W, H, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        k = S / THUMB_SIZE
+        pm = QPixmap(W, H)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if img is not None and not img.isNull():
-            r = QRect((S - img.width()) // 2, (S - img.height()) // 2, img.width(), img.height())
+            r = QRect((W - img.width()) // 2, (H - img.height()) // 2, img.width(), img.height())
             p.drawImage(r.topLeft(), img)
         else:
-            r = QRect(S // 8, S // 8, S * 3 // 4, S * 3 // 4)
+            m = min(W, H)
+            r = QRect((W - m * 3 // 4) // 2, (H - m * 3 // 4) // 2, m * 3 // 4, m * 3 // 4)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(128, 128, 128, 60))
             p.drawRoundedRect(r, 12, 12)
         if group:   # 左上にグループ色の丸マーク
             col = QColor(self.ctx.store.color(group))
-            d = 46
-            dot = QRect(r.left() + 8, r.top() + 8, d, d)
+            d = round(46 * k)
+            dot = QRect(r.left() + round(8 * k), r.top() + round(8 * k), d, d)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(0, 0, 0, 110), 11))
+            p.setPen(QPen(QColor(0, 0, 0, 110), 11 * k))
             p.drawEllipse(dot)
             p.setBrush(col)
-            p.setPen(QPen(QColor("white"), 6))
+            p.setPen(QPen(QColor("white"), 6 * k))
             p.drawEllipse(dot)
         if color:   # 下端に色タグの帯
             from .labels import COLOR_HEX

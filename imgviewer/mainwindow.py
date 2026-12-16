@@ -42,13 +42,17 @@ class GripHandle(QSplitterHandle):
 
     def __init__(self, orientation, parent):
         super().__init__(orientation, parent)
-        self.setCursor(Qt.CursorShape.SplitVCursor if orientation == Qt.Orientation.Vertical
-                       else Qt.CursorShape.SplitHCursor)
-        self.setToolTip("ドラッグで高さを変更 / ダブルクリックで下の一覧を隠す・表示")
         self._hover = False
+        self._sync_look()
+
+    def _sync_look(self):
+        v = self.orientation() == Qt.Orientation.Vertical
+        self.setCursor(Qt.CursorShape.SplitVCursor if v else Qt.CursorShape.SplitHCursor)
+        self.setToolTip("ドラッグで" + ("高さ" if v else "幅") + "を変更 / ダブルクリックで画像一覧を隠す・表示")
 
     def enterEvent(self, e):
         self._hover = True
+        self._sync_look()
         self.update()
 
     def leaveEvent(self, e):
@@ -69,8 +73,10 @@ class GripHandle(QSplitterHandle):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(c)
         cx, cy = self.width() // 2, self.height() // 2
-        for dx in (-18, -9, 0, 9, 18):
-            p.drawEllipse(cx + dx - 2, cy - 2, 4, 4)
+        v = self.orientation() == Qt.Orientation.Vertical
+        for d in (-18, -9, 0, 9, 18):
+            x, y = (cx + d, cy) if v else (cx, cy + d)
+            p.drawEllipse(x - 2, y - 2, 4, 4)
 
 
 class GripSplitter(QSplitter):
@@ -214,6 +220,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.edit)
 
         top = QWidget()
+        self._top = top
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
@@ -231,7 +238,8 @@ class MainWindow(QMainWindow):
         self.vsplit.setStretchFactor(0, 1)
         self.vsplit.setStretchFactor(1, 0)
         self.vsplit.setCollapsible(0, False)
-        self.strip.setMinimumHeight(150)
+        self.vsplit.setCollapsible(1, False)
+        self.strip.setMinimumSize(0, 0)
         self.vsplit.setSizes([640, 300])
         self.vsplit.splitterMoved.connect(lambda *_: self._remember_split())
         self._strip_h = 300
@@ -246,6 +254,10 @@ class MainWindow(QMainWindow):
 
         self._prev_timer = QTimer(self, singleShot=True, interval=100)
         self._prev_timer.timeout.connect(self._update_views)
+
+        for key, fn in (("Alt+Left", self.strip.go_back), ("Alt+Right", self.strip.go_forward),
+                        ("Alt+Up", self.strip.go_up)):
+            QShortcut(QKeySequence(key), self).activated.connect(fn)
 
         # 左右キー(プレビュー表示中のみ)
         for key, d in (("Left", -1), ("Right", 1)):
@@ -418,8 +430,19 @@ class MainWindow(QMainWindow):
         self.act_videos.setChecked(self.show_videos())
         self.act_videos.toggled.connect(self._toggle_videos)
         v.addAction(self.act_videos)
-        for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", "compare", "cull", None, "simple_preview", "toggle_strip", "theme_toggle", "customize_toolbar", "settings"):
+        for i in ("tab_preview", "tab_group", "tab_edit", None, "slideshow", "compare", "cull", None, "simple_preview", "toggle_strip"):
             v.addAction(A(i)) if i else v.addSeparator()
+        sm = v.addMenu("画像一覧の位置")
+        from PySide6.QtGui import QActionGroup
+        self._side_group = QActionGroup(self)
+        for text, side in (("下", "bottom"), ("左", "left"), ("右", "right")):
+            a = sm.addAction(text, lambda side=side: self.set_strip_side(side))
+            a.setCheckable(True)
+            a.setData(side)
+            self._side_group.addAction(a)
+        sm.aboutToShow.connect(lambda: [a.setChecked(a.data() == self.strip_side()) for a in self._side_group.actions()])
+        for i in ("theme_toggle", "customize_toolbar", "settings"):
+            v.addAction(A(i))
         h = mb.addMenu("ヘルプ(&H)")
         h.addAction(A("shortcuts"))
         h.addSeparator()
@@ -662,26 +685,77 @@ class MainWindow(QMainWindow):
         lay.addWidget(split)
         return page
 
-    # ================================================================ 下部の画像一覧(表示/非表示・高さ)
-    def _remember_split(self):
-        if self.strip.isVisible():
-            h = self.vsplit.sizes()[1]
-            if h > 0:
-                self._strip_h = h
-                self.settings.setValue("strip_height", h)
+    # ================================================================ 画像一覧(置き場所・表示/非表示・大きさ)
+    def strip_side(self) -> str:
+        return getattr(self, "_strip_side", "bottom")
 
-    def _restore_strip_state(self):
+    def _size_key(self) -> str:
+        return "strip_height" if self.strip_side() == "bottom" else "strip_width"
+
+    def set_strip_side(self, side: str):
+        """画像一覧を 下 / 左 / 右 に置く。"""
+        side = side if side in ("bottom", "left", "right") else "bottom"
+        self._strip_side = side
+        sp = self.vsplit
+        sp.setOrientation(Qt.Orientation.Vertical if side == "bottom" else Qt.Orientation.Horizontal)
+        sp.insertWidget(0, self.strip if side == "left" else self._top)
+        ti, si = sp.indexOf(self._top), sp.indexOf(self.strip)
+        sp.setStretchFactor(ti, 1)
+        sp.setStretchFactor(si, 0)
+        sp.setCollapsible(ti, False)
+        sp.setCollapsible(si, False)
+        for i in range(sp.count()):
+            h = sp.handle(i)
+            if isinstance(h, GripHandle):
+                h._sync_look()
+                h.update()
+        # 小さくしすぎて操作できなくならない程度の下限だけ付ける
+        if side == "bottom":
+            self.strip.setMinimumSize(0, 70)
+            self._top.setMinimumSize(0, 120)
+        else:
+            self.strip.setMinimumSize(170, 0)
+            self._top.setMinimumSize(240, 0)
+        self.strip.set_side(side)
+        self.settings.setValue("strip_side", side)
         try:
-            self._strip_h = int(self.settings.value("strip_height", 300))
+            self._strip_h = int(self.settings.value(self._size_key(), 300 if side == "bottom" else 360))
         except (TypeError, ValueError):
             self._strip_h = 300
+        self._update_strip_button()
+        if self.strip.isVisible():
+            QTimer.singleShot(0, self._apply_strip_size)
+
+    def _apply_strip_size(self):
+        sp = self.vsplit
+        total = sum(sp.sizes()) or (sp.height() if self.strip_side() == "bottom" else sp.width()) or 900
+        n = max(60, min(self._strip_h, total - 120))
+        sizes = [0, 0]
+        sizes[sp.indexOf(self.strip)] = n
+        sizes[sp.indexOf(self._top)] = max(100, total - n)
+        sp.setSizes(sizes)
+
+    def _update_strip_button(self):
+        show = self.strip.isVisible() if self.isVisible() else str(self.settings.value("strip_visible", "true")).lower() != "false"
+        arrow = {"bottom": ("chevron-down", "chevron-up"), "left": ("chevron-left", "chevron-right"),
+                 "right": ("chevron-right", "chevron-left")}[self.strip_side()]
+        set_themed_icon(self.b_strip, arrow[0] if show else arrow[1])
+
+    def _remember_split(self):
+        if self.strip.isVisible():
+            h = self.vsplit.sizes()[self.vsplit.indexOf(self.strip)]
+            if h > 0:
+                self._strip_h = h
+                self.settings.setValue(self._size_key(), h)
+
+    def _restore_strip_state(self):
+        self.set_strip_side(str(self.settings.value("strip_side", "bottom")))
         if str(self.settings.value("simple_preview", "false")).lower() == "true":
             self.set_simple_preview(True)
         if str(self.settings.value("strip_visible", "true")).lower() == "false":
             self.toggle_strip(False)
         else:
-            total = sum(self.vsplit.sizes()) or 900
-            self.vsplit.setSizes([max(100, total - self._strip_h), self._strip_h])
+            self._apply_strip_size()
 
     def is_simple_preview(self) -> bool:
         return getattr(self, "_simple_preview", False)
@@ -719,11 +793,10 @@ class MainWindow(QMainWindow):
         self.b_strip.blockSignals(True)
         self.b_strip.setChecked(show)
         self.b_strip.blockSignals(False)
-        set_themed_icon(self.b_strip, "chevron-down" if show else "chevron-up")
         self.settings.setValue("strip_visible", "true" if show else "false")
+        self._update_strip_button()
         if show:
-            total = sum(self.vsplit.sizes()) or self.vsplit.height()
-            self.vsplit.setSizes([max(100, total - self._strip_h), self._strip_h])
+            self._apply_strip_size()
 
     # ================================================================ タブ・選択
     def _update_mode_title(self):

@@ -237,9 +237,13 @@ def main():
         w.toggle_strip(True)
         pump(app, 200)
         assert w.strip.isVisibleTo(w) and w.vsplit.sizes()[1] > 100
-        st.ftree.open_folder.emit(d2)
+        n_tabs = st.tabs.count()
+        st.ftree.open_folder.emit(d2)          # 木のクリックは今のタブで開く(タブは増えない)
         pump(app, 400)
-        assert st.folder == d2
+        assert st.folder == d2 and st.tabs.count() == n_tabs
+        st.go_back()                           # 戻る
+        pump(app, 400)
+        assert st.folder == d1 and st.b_fwd.isEnabled()
         st.tabs.setCurrentIndex(0)
         pump(app, 400)
 

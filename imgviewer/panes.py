@@ -22,6 +22,46 @@ SORTS = (("名前", "name"), ("名前(逆)", "name_r"), ("更新日(新しい順
          ("サイズ(大きい順)", "size_r"), ("拡張子", "ext"), ("グループ順", "group"), ("評価(高い順)", "rating_r"),
          ("撮影日(新しい順)", "shot_r"), ("撮影日(古い順)", "shot"))
 MAX_CACHE = 1500
+FOLDER_ROLE = Qt.ItemDataRole.UserRole + 7     # 一覧に並べたサブフォルダのパス
+_FOLDER_ICON = None
+
+
+def folder_icon() -> QIcon:
+    global _FOLDER_ICON
+    if _FOLDER_ICON is None:
+        from PySide6.QtWidgets import QFileIconProvider
+        _FOLDER_ICON = QFileIconProvider().icon(QFileIconProvider.IconType.Folder)
+    return _FOLDER_ICON
+
+
+def list_dirs(folder: Path | None) -> list[Path]:
+    """エクスプローラーで見えるサブフォルダ(隠し・システム・. $ 始まりは除く)。"""
+    if not folder:
+        return []
+    out = []
+    try:
+        for d in os.scandir(folder):
+            try:
+                if not d.is_dir() or d.name.startswith((".", "$")):
+                    continue
+                attrs = getattr(d.stat(), "st_file_attributes", 0)
+                if attrs & 0x6:          # 隠し(2)・システム(4)
+                    continue
+            except OSError:
+                continue
+            out.append(Path(d.path))
+    except OSError:
+        return []
+    return sorted(out, key=lambda p: formats.natural_key(p.name))
+
+
+def item_folder(it) -> str | None:
+    """一覧・表の行がフォルダならそのパス。"""
+    if it is None:
+        return None
+    if isinstance(it, QTreeWidgetItem):
+        return it.data(0, FOLDER_ROLE)
+    return it.data(FOLDER_ROLE)
 
 
 class ThumbService(QObject):
@@ -128,6 +168,12 @@ class DragMixin:
         self._defer = None
 
     def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.MiddleButton:
+            f = item_folder(self.itemAt(e.position().toPoint()))
+            if f:
+                self.pane.open_in_new_tab(Path(f))
+                e.accept()
+                return
         if e.button() == Qt.MouseButton.LeftButton:
             pos = e.position().toPoint()
             it = self.itemAt(pos)
@@ -289,6 +335,7 @@ class ThumbPane(QWidget):
         self.view_mode = "strip" if mode == "compact" else "grid"
         self._syncing = False
         self.tree_items: dict[str, QTreeWidgetItem] = {}
+        self.folder_shown: list[Path] = []
 
         # ---- ヘッダ
         self.sort_box = QComboBox()
@@ -345,10 +392,10 @@ class ThumbPane(QWidget):
         self.list.setSpacing(3)
         self.list.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(lambda pos: self.context_requested.emit(
-            self, self.list.mapToGlobal(pos)))
+        self.list.customContextMenuRequested.connect(lambda pos: self._context_at(
+            self.list.itemAt(pos), self.list.mapToGlobal(pos)))
         self.list.itemSelectionChanged.connect(lambda: self.selection_changed.emit(self))
-        self.list.itemActivated.connect(lambda it: self.open_requested.emit(self.shown, self.list.row(it)))
+        self.list.itemActivated.connect(self._item_activated)
         self.list.focused.connect(lambda: self.activated.emit(self))
         # 詳細表示(表)
         self.tree = DetailTree(self)
@@ -366,10 +413,9 @@ class ThumbPane(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(
-            lambda pos: self.context_requested.emit(self, self.tree.viewport().mapToGlobal(pos)))
+            lambda pos: self._context_at(self.tree.itemAt(pos), self.tree.viewport().mapToGlobal(pos)))
         self.tree.itemSelectionChanged.connect(self._tree_selection_changed)
-        self.tree.itemActivated.connect(lambda it: self.open_requested.emit(
-            self.shown, self.tree.indexOfTopLevelItem(it)))
+        self.tree.itemActivated.connect(self._item_activated)
         self.tree.focused.connect(lambda: self.activated.emit(self))
         self.tree.hide()
         self.empty = QLabel()
@@ -394,10 +440,11 @@ class ThumbPane(QWidget):
             foot.addWidget(self.count_lbl)
         elif mode == "compact":
             self.search.setFixedWidth(150)
+            self._size_btn = self._size_icon()
             self.row1.addWidget(self.sort_box)
             self.row1.addWidget(self.search)
             self.row1.addWidget(self.b_filter)
-            self.row1.addWidget(self._size_icon())
+            self.row1.addWidget(self._size_btn)
             self.row1.addWidget(self.size_slider)
             self.row1.addWidget(self.count_lbl)
 
@@ -428,6 +475,38 @@ class ThumbPane(QWidget):
     def empty_text(self) -> str:
         return ""
 
+    def subfolders(self) -> list[Path]:
+        """一覧の先頭に並べるフォルダ(下部の一覧だけ)。"""
+        return []
+
+    def open_subfolder(self, folder: Path):
+        pass
+
+    def open_in_new_tab(self, folder: Path):
+        pass
+
+    def _item_activated(self, it):
+        f = item_folder(it)
+        if f:
+            self.open_subfolder(Path(f))
+            return
+        raw = it.data(0, Qt.ItemDataRole.UserRole) if isinstance(it, QTreeWidgetItem) else it.data(Qt.ItemDataRole.UserRole)
+        if raw and Path(raw) in self.shown:
+            self.open_requested.emit(self.shown, self.shown.index(Path(raw)))
+
+    def _context_at(self, it, gpos):
+        f = item_folder(it)
+        if not f:
+            self.context_requested.emit(self, gpos)
+            return
+        from PySide6.QtGui import QDesktopServices
+        m = QMenu(self)
+        m.addAction("開く", lambda: self.open_subfolder(Path(f)))
+        m.addAction("新しいタブで開く", lambda: self.open_in_new_tab(Path(f)))
+        m.addSeparator()
+        m.addAction("エクスプローラーで開く", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(f)))
+        m.exec(gpos)
+
     # ---- 共通
     def names_visible(self) -> bool:
         return True if self.view_mode in ("list", "detail") else self.ctx.prefs.show_names
@@ -445,11 +524,13 @@ class ThumbPane(QWidget):
             L.setMovement(QListView.Movement.Static)
             L.setResizeMode(QListView.ResizeMode.Adjust)
             L.setUniformItemSizes(mode != "list")
+            side = compact and getattr(self, "side", "bottom") != "bottom"
             L.setFlow(QListView.Flow.TopToBottom if mode == "list" else QListView.Flow.LeftToRight)
-            L.setWrapping(mode == "grid" or (mode == "list" and compact))
+            # 左右に置いたときの「横一列」は、幅に合わせて折り返す(縦にスクロール)
+            L.setWrapping(mode == "grid" or (mode == "strip" and side) or (mode == "list" and compact and not side))
             L.setSpacing(2 if mode == "list" else 3)
             sbp = Qt.ScrollBarPolicy
-            horizontal = mode == "strip" or (mode == "list" and compact)
+            horizontal = (mode == "strip" and not side) or (mode == "list" and compact and not side)
             L.setHorizontalScrollBarPolicy(sbp.ScrollBarAsNeeded if horizontal else sbp.ScrollBarAlwaysOff)
             L.setVerticalScrollBarPolicy(sbp.ScrollBarAlwaysOff if horizontal else sbp.ScrollBarAsNeeded)
         self.size_slider.setEnabled(not detail)
@@ -465,6 +546,16 @@ class ThumbPane(QWidget):
         t.clear()
         self.tree_items = {}
         store = self.ctx.store
+        for d in self.folder_shown:
+            try:
+                mt = datetime.fromtimestamp(d.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            except OSError:
+                mt = ""
+            it = QTreeWidgetItem([d.name, "フォルダ", "", mt, ""])
+            it.setIcon(0, folder_icon())
+            it.setData(0, FOLDER_ROLE, str(d))
+            it.setToolTip(0, f"{d}\nダブルクリックで開く / 中クリックで新しいタブ")
+            t.addTopLevelItem(it)
         for p in self.shown:
             st = self.st.get(p)
             g = store.group_of(p) or ""
@@ -628,6 +719,12 @@ class ThumbPane(QWidget):
         self.list.setUpdatesEnabled(False)
         self.list.clear()
         self.items = {}
+        self.folder_shown = [d for d in self.subfolders() if not q or q in d.name.lower()]
+        for d in self.folder_shown:
+            it = QListWidgetItem(folder_icon(), d.name)
+            it.setData(FOLDER_ROLE, str(d))
+            it.setToolTip(f"{d}\nダブルクリックで開く / 中クリックで新しいタブ")
+            self.list.addItem(it)
         for p in self.shown:
             it = QListWidgetItem(p.name if self.names_visible() else "")
             it.setData(Qt.ItemDataRole.UserRole, str(p))
@@ -640,6 +737,8 @@ class ThumbPane(QWidget):
         self.list.blockSignals(False)
         self.count_lbl.setText(f"{len(self.shown)} 枚" + (f" / 全 {len(self.paths)}" if len(self.shown) != len(self.paths) else ""))
         txt = self.empty_text() if not self.paths else ("該当する画像がありません" if not self.shown else "")
+        if self.folder_shown and not self.shown:
+            txt = ""
         self.empty.setText(txt)
         self.empty.setVisible(bool(txt))
         if self.view_mode == "detail":
@@ -868,7 +967,7 @@ class ThumbPane(QWidget):
     # ---- 選択
     def selected_paths(self) -> list[Path]:
         return [Path(it.data(Qt.ItemDataRole.UserRole)) for it in
-                sorted(self.list.selectedItems(), key=lambda i: self.list.row(i))]
+                sorted(self.list.selectedItems(), key=lambda i: self.list.row(i)) if it.data(Qt.ItemDataRole.UserRole)]
 
     def select(self, paths: list[Path]):
         want = {str(p) for p in paths}
@@ -996,28 +1095,71 @@ class _PinSignals(QObject):
     done = Signal(list)
 
 
-class FolderTree(QListWidget):
-    """クイックアクセスのピン留めフォルダ(名前付き)。クリックでタブに追加。末尾から他のフォルダも選べる。"""
+class FolderTree(QTreeWidget):
+    """エクスプローラーの左側のようなフォルダの木(クイックアクセス + PC)。
+    クリック = 今のタブで開く / 中クリック・右クリック = 新しいタブで開く。"""
     open_folder = Signal(object)
+    open_new_tab = Signal(object)
     browse = Signal()
 
     def __init__(self):
         super().__init__()
         self.setObjectName("pinned")
-        self.setViewMode(QListView.ViewMode.ListMode)
+        self.setHeaderHidden(True)
         self.setIconSize(QSize(18, 18))
-        self.setUniformItemSizes(True)
-        self.setFixedWidth(158)
-        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setToolTip("クイックアクセス(ピン留め)")
+        self.setIndentation(14)
+        self.setUniformRowHeights(True)
+        self.setMinimumWidth(110)
+        self.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.setToolTip("")
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
         self.itemClicked.connect(self._clicked)
-        self._paths: list = []
+        self.itemExpanded.connect(self._expand)
+        self._revealing = False
+        self.quick = self._section("クイックアクセス")
+        self.pc = self._section("PC")
+        for d in QDir.drives():
+            self._folder_item(self.pc, Path(d.absoluteFilePath()), d.absoluteFilePath().rstrip("/\\"))
+        more = QTreeWidgetItem(self, ["他のフォルダを選ぶ…"])
+        more.setIcon(0, svg_icon("folder-plus", "#888888"))
+        more.setData(0, Qt.ItemDataRole.UserRole, "")
+        more.setToolTip(0, "フォルダを選んで今のタブで開く")
+        self.quick.setExpanded(True)
+        self.pc.setExpanded(True)
         self._sig = _PinSignals()
         self._sig.done.connect(self._fill)
-        self._fill([])
         import threading
         threading.Thread(target=self._collect_and_send, daemon=True).start()
+
+    # ---- 作る
+    def _section(self, text):
+        it = QTreeWidgetItem(self, [text])
+        it.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        f = it.font(0)
+        f.setBold(True)
+        it.setFont(0, f)
+        return it
+
+    def _folder_item(self, parent, path: Path, text: str | None = None):
+        from PySide6.QtCore import QFileInfo
+        from PySide6.QtWidgets import QFileIconProvider
+        it = QTreeWidgetItem(parent, [text or path.name or str(path)])
+        try:
+            it.setIcon(0, QFileIconProvider().icon(QFileInfo(str(path))))
+        except Exception:
+            it.setIcon(0, folder_icon())
+        it.setData(0, Qt.ItemDataRole.UserRole, str(path))
+        it.setToolTip(0, str(path))
+        QTreeWidgetItem(it, [""])          # 開く矢印を出すための仮の子(開いたときに中身を読む)
+        return it
+
+    def _expand(self, it):
+        if it.childCount() == 1 and it.child(0).data(0, Qt.ItemDataRole.UserRole) is None and it.child(0).text(0) == "":
+            it.takeChild(0)
+            p = it.data(0, Qt.ItemDataRole.UserRole)
+            for d in list_dirs(Path(p)) if p else []:
+                self._folder_item(it, d)
 
     def _collect_and_send(self):
         paths = self._collect()
@@ -1034,31 +1176,80 @@ class FolderTree(QListWidget):
             paths = [str(home / n) for n in ("Desktop", "Pictures", "Documents", "Downloads")]
         return [p for p in paths if Path(p).is_dir()]
 
-    def _clicked(self, it):
-        p = it.data(Qt.ItemDataRole.UserRole)
+    def _fill(self, paths: list):
+        self.quick.takeChildren()
+        for p in paths:
+            self._folder_item(self.quick, Path(p))
+
+    # ---- 操作
+    def _clicked(self, it, _col=0):
+        p = it.data(0, Qt.ItemDataRole.UserRole)
+        if p is None:
+            return
         if p:
             self.open_folder.emit(Path(p))
         else:
             self.browse.emit()
 
-    def _fill(self, paths: list):
-        from PySide6.QtCore import QFileInfo
-        from PySide6.QtWidgets import QFileIconProvider
-        from .icons import svg_icon
-        prov = QFileIconProvider()
-        self.clear()
-        for p in paths:
-            it = QListWidgetItem(prov.icon(QFileInfo(p)), Path(p).name or p)
-            it.setData(Qt.ItemDataRole.UserRole, p)
-            it.setToolTip(p)
-            self.addItem(it)
-        more = QListWidgetItem(svg_icon("folder-plus", "#888888"), "他のフォルダを選ぶ…")
-        more.setData(Qt.ItemDataRole.UserRole, "")
-        more.setToolTip("クイックアクセス以外のフォルダを選んでタブに追加")
-        self.addItem(more)
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.MiddleButton:
+            it = self.itemAt(e.position().toPoint())
+            p = it.data(0, Qt.ItemDataRole.UserRole) if it else None
+            if p:
+                self.open_new_tab.emit(Path(p))
+                return
+        super().mousePressEvent(e)
+
+    def _menu(self, pos):
+        it = self.itemAt(pos)
+        p = it.data(0, Qt.ItemDataRole.UserRole) if it else None
+        if not p:
+            return
+        from PySide6.QtGui import QDesktopServices
+        m = QMenu(self)
+        m.addAction("開く", lambda: self.open_folder.emit(Path(p)))
+        m.addAction("新しいタブで開く", lambda: self.open_new_tab.emit(Path(p)))
+        m.addSeparator()
+        m.addAction("エクスプローラーで開く", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
+        m.exec(self.viewport().mapToGlobal(pos))
 
     def reveal(self, folder: Path):
-        pass
+        """今のフォルダを木の中で選んで見せる(PC の下をたどって開く)。"""
+        folder = Path(folder)
+        target = None
+        for i in range(self.quick.childCount()):
+            c = self.quick.child(i)
+            if Path(c.data(0, Qt.ItemDataRole.UserRole)) == folder:
+                target = c
+        if target is None:
+            node = None
+            for i in range(self.pc.childCount()):
+                c = self.pc.child(i)
+                root = Path(c.data(0, Qt.ItemDataRole.UserRole))
+                if folder == root or root in folder.parents:
+                    node = c
+                    break
+            if node is not None:
+                rel = folder.relative_to(Path(node.data(0, Qt.ItemDataRole.UserRole))).parts
+                for part in rel:
+                    node.setExpanded(True)
+                    nxt = None
+                    for i in range(node.childCount()):
+                        c = node.child(i)
+                        if c.text(0).lower() == part.lower():
+                            nxt = c
+                            break
+                    if nxt is None:
+                        break
+                    node = nxt
+                target = node
+        self.blockSignals(True)
+        self.clearSelection()
+        if target is not None:
+            target.setSelected(True)
+            self.setCurrentItem(target)
+            self.scrollToItem(target)
+        self.blockSignals(False)
 
 
 class StripPane(FolderPane):
@@ -1081,9 +1272,29 @@ class StripPane(FolderPane):
         self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.tabCloseRequested.connect(self._tab_close)
         self.b_add = self.tool_button("plus", "フォルダを新しいタブで開く (Ctrl+T)", self.add_tab_dialog)
-        self.b_tree = self.tool_button("folder", "クイックアクセスの表示/非表示", None)
+        self.b_tree = self.tool_button("folder", "フォルダの木の表示/非表示", None)
         self.b_tree.setCheckable(True)
         self.b_open.setToolTip("このタブのフォルダを変更 (Ctrl+O)")
+        self.side = "bottom"
+        self._hist: dict[int, tuple[list, list]] = {}     # タブごとの (戻る, 進む)
+        self.b_back = self.tool_button("chevron-left", "戻る (Alt+←)", self.go_back)
+        self.b_fwd = self.tool_button("chevron-right", "進む (Alt+→)", self.go_forward)
+        self.address = QLineEdit()
+        self.address.setPlaceholderText("フォルダの場所(入力して Enter)")
+        self.address.setToolTip("フォルダの場所。書き換えて Enter で移動")
+        self.address.setMinimumWidth(60)
+        self.address.returnPressed.connect(self._address_entered)
+        self.b_side = self.tool_button("columns", "一覧の置き場所(下・左・右)")
+        self.b_side.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.side_menu = QMenu(self.b_side)
+        self.b_side.setMenu(self.side_menu)
+        self.side_menu.aboutToShow.connect(self._fill_side_menu)
+        from PySide6.QtGui import QAction
+        self.act_show_dirs = QAction("一覧にフォルダも表示", self)
+        self.act_show_dirs.setCheckable(True)
+        self.act_show_dirs.setChecked(str(ctx.settings.value("strip_dirs", "true")).lower() != "false")
+        self.act_show_dirs.toggled.connect(self._toggle_dirs)
+        self._subs: list[Path] = []
 
         # 表示形式
         self.view_box = QComboBox()
@@ -1091,18 +1302,24 @@ class StripPane(FolderPane):
         for t, v in VIEW_MODES:
             self.view_box.addItem(t, v)
         self.view_box.currentIndexChanged.connect(lambda: self.set_view_mode(self.view_box.currentData()))
-        self.row1.insertWidget(0, self.b_tree)
-        self.row1.insertWidget(1, self.view_box)
+        # ヘッダの部品は arrange_header() で 1 行(下)/ 2 行(左右)に並べ直す
+        self.row2 = QHBoxLayout()
+        self.row2.setSpacing(4)
+        self.row3 = QHBoxLayout()
+        self.row3.setSpacing(4)
+        self.header.layout().addLayout(self.row2)
+        self.header.layout().addLayout(self.row3)
 
         self.size_slider.setRange(48, 160)
         self.size_slider.setValue(int(ctx.settings.value("strip_thumb", 92)))
         self.size_slider.valueChanged.connect(lambda v: ctx.settings.setValue("strip_thumb", v))
         self.view_changed.connect(lambda m: ctx.settings.setValue("strip_view", m))
 
-        # フォルダツリー
+        # フォルダの木(クリック = 今のタブで開く。新しいタブは中クリック・右クリック)
         self.ftree = FolderTree()
-        self.ftree.open_folder.connect(self.add_tab)
-        self.ftree.browse.connect(self.add_tab_dialog)
+        self.ftree.open_folder.connect(self.set_folder)
+        self.ftree.open_new_tab.connect(self.add_tab)
+        self.ftree.browse.connect(self.choose)
 
         # 並べ替え: タブ行(上) / 本体 = ツリー | (ヘッダ + 一覧)
         lay = self.layout()
@@ -1119,7 +1336,7 @@ class StripPane(FolderPane):
         self.hsplit.addWidget(self.ftree)
         self.hsplit.addWidget(right)
         self.hsplit.setStretchFactor(1, 1)
-        self.hsplit.setSizes([158, 1000])
+        self.hsplit.setSizes([190, 1000])
 
         trow = QHBoxLayout()
         trow.setContentsMargins(6, 0, 6, 0)
@@ -1142,6 +1359,7 @@ class StripPane(FolderPane):
         self.b_tree.setChecked(show_tree)
         self.ftree.setVisible(show_tree)
         self.b_tree.toggled.connect(self._toggle_tree)
+        self.arrange_header()
         mode = str(ctx.settings.value("strip_view", "strip"))
         if mode not in dict((v, t) for t, v in VIEW_MODES):
             mode = "strip"
@@ -1149,6 +1367,112 @@ class StripPane(FolderPane):
         self.view_box.setCurrentIndex(self.view_box.findData(mode))
         self.view_box.blockSignals(False)
         self.set_view_mode(mode, initial=True)
+
+    # --- ヘッダの並べ方・置き場所
+    def arrange_header(self):
+        two = self.side != "bottom"
+        nav = [self.b_tree, self.b_back, self.b_fwd, self.b_up, self.address, self.b_sub, self.b_open, self.b_ref]
+        view = [self.view_box, self.sort_box, self.b_side]
+        find = [self.search, self.b_filter, self._size_btn, self.size_slider, self.count_lbl]
+        for lay in (self.row1, self.row2, self.row3):
+            while lay.count():
+                lay.takeAt(0)
+        self.path_lbl.hide()
+        if two:   # 狭いので「サブフォルダ」のメニューは省く(一覧にフォルダが並ぶ)
+            nav.remove(self.b_sub)
+        self.b_sub.setVisible(not two)
+        for w in nav:
+            self.row1.addWidget(w, 1 if w is self.address else 0)
+        if two:     # 幅が狭いので 3 段に: 移動 / 表示形式・並べ方 / 絞り込み・大きさ
+            for w in view:
+                self.row2.addWidget(w, 1 if w is not self.b_side else 0)
+            for w in find:
+                self.row3.addWidget(w, 1 if w is self.search else 0)
+        else:
+            for w in view[:2] + find + view[2:]:
+                self.row1.addWidget(w)
+        self.search.setFixedWidth(16777215 if two else 150)
+        if two:
+            self.search.setMinimumWidth(60)
+        self.size_slider.setFixedWidth(80 if two else 110)
+
+    def set_side(self, side: str):
+        self.side = side
+        self.hsplit.setOrientation(Qt.Orientation.Horizontal if side == "bottom" else Qt.Orientation.Vertical)
+        if side == "bottom":
+            self.hsplit.setSizes([190, 1000])
+        else:
+            self.hsplit.setSizes([220, 1000])
+        self.arrange_header()
+        self.set_view_mode(self.view_mode, initial=True)
+        self.rebuild()
+
+    def _fill_side_menu(self):
+        m = self.side_menu
+        m.clear()
+        cur = getattr(self.ctx, "strip_side", lambda: "bottom")()
+        for text, v in (("下に置く", "bottom"), ("左に置く", "left"), ("右に置く", "right")):
+            a = m.addAction(text, lambda v=v: self.ctx.set_strip_side(v))
+            a.setCheckable(True)
+            a.setChecked(cur == v)
+        m.addSeparator()
+        m.addAction(self.act_show_dirs)
+
+    def _toggle_dirs(self, on: bool):
+        self.ctx.settings.setValue("strip_dirs", "true" if on else "false")
+        self.rebuild()
+
+    # --- フォルダの中身
+    def source_paths(self):
+        self._subs: list[Path] = list_dirs(self.folder) if self.folder else []
+        return super().source_paths()
+
+    def subfolders(self):
+        a = getattr(self, "act_show_dirs", None)
+        return self._subs if (a is not None and a.isChecked()) else []
+
+    def open_subfolder(self, folder: Path):
+        self.set_folder(folder)
+
+    def open_in_new_tab(self, folder: Path):
+        self.add_tab(folder)
+
+    def _address_entered(self):
+        p = Path(self.address.text().strip().strip('"'))
+        if p.is_dir():
+            self.set_folder(p)
+        else:
+            self.address.setText(str(self.folder or ""))
+            self.ctx.statusBar().showMessage("そのフォルダは見つかりません", 3000) if hasattr(self.ctx, "statusBar") else None
+
+    # --- 戻る・進む(タブごと)
+    def _tab_key(self, i: int | None = None) -> int:
+        from PySide6.QtWidgets import QTabBar as _TB
+        i = self.tabs.currentIndex() if i is None else i
+        b = self.tabs.tabButton(i, _TB.ButtonPosition.RightSide) if i >= 0 else None
+        return id(b)
+
+    def _history(self):
+        return self._hist.setdefault(self._tab_key(), ([], []))
+
+    def _sync_nav(self):
+        back, fwd = self._history()
+        self.b_back.setEnabled(bool(back))
+        self.b_fwd.setEnabled(bool(fwd))
+        self.b_up.setEnabled(bool(self.folder and self.folder.parent != self.folder))
+        self.address.setText(str(self.folder) if self.folder else "")
+
+    def go_back(self):
+        back, fwd = self._history()
+        if back:
+            fwd.append(str(self.folder))
+            self._go(Path(back.pop()))
+
+    def go_forward(self):
+        back, fwd = self._history()
+        if fwd:
+            back.append(str(self.folder))
+            self._go(Path(fwd.pop()))
 
     def _toggle_tree(self, on: bool):
         self.ftree.setVisible(on)
@@ -1197,6 +1521,7 @@ class StripPane(FolderPane):
         if i >= 0:
             FolderPane.set_folder(self, Path(self.tabs.tabData(i)))
             self.ftree.reveal(Path(self.tabs.tabData(i)))
+            self._sync_nav()
 
     def _close_button(self, btn):
         from PySide6.QtWidgets import QTabBar as _TB
@@ -1207,6 +1532,7 @@ class StripPane(FolderPane):
 
     def _tab_close(self, i: int):
         if self.tabs.count() > 1:
+            self._hist.pop(self._tab_key(i), None)
             self.tabs.removeTab(i)
 
     def set_folder(self, folder: Path):
@@ -1214,12 +1540,22 @@ class StripPane(FolderPane):
         if self.tabs.count() == 0:
             self.add_tab(folder)
             return
+        folder = Path(folder)
+        if self.folder and folder != self.folder:
+            back, fwd = self._history()
+            back.append(str(self.folder))
+            del back[:-50]
+            fwd.clear()
+        self._go(folder)
+
+    def _go(self, folder: Path):
         FolderPane.set_folder(self, folder)
         i = self.tabs.currentIndex()
         self.tabs.setTabData(i, str(folder))
         self.tabs.setTabText(i, Path(folder).name or str(folder))
         self.tabs.setTabToolTip(i, str(folder))
         self.ftree.reveal(Path(folder))
+        self._sync_nav()
 
     def spec(self):
         return {"kind": "strip", "current": self.tabs.currentIndex(),

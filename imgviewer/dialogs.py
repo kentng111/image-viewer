@@ -938,8 +938,9 @@ def run_batch(parent, files, edit, meta, out, confirm_text: str | None = None):
 
 # ====================================================== グループ→フォルダ作成
 class GroupFolderDialog(QDialog):
-    def __init__(self, groups: dict[str, int], base: Path, parent=None):
+    def __init__(self, groups: dict[str, int], base: Path, parent=None, depth: dict[str, int] | None = None):
         super().__init__(parent)
+        depth = depth or {}
         self.setWindowTitle("グループからフォルダを作成")
         self.resize(640, 460)
         self.base = base
@@ -963,7 +964,7 @@ class GroupFolderDialog(QDialog):
             chk = QTableWidgetItem()
             chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             chk.setCheckState(Qt.CheckState.Checked)
-            g = QTableWidgetItem(f"{name}  ({n} 枚)")
+            g = QTableWidgetItem("　" * depth.get(name, 0) + ("└ " if depth.get(name) else "") + f"{name}  ({n} 枚)")
             g.setFlags(Qt.ItemFlag.ItemIsEnabled)
             g.setData(Qt.ItemDataRole.UserRole, name)
             from .rename import _sanitize
@@ -972,6 +973,11 @@ class GroupFolderDialog(QDialog):
             self.table.setItem(row, 1, g)
             self.table.setItem(row, 2, fn)
         lay.addWidget(self.table, 1)
+        note = QLabel("子グループは親グループのフォルダの中に作ります。"
+                      "一度作った後に作り直すと、前回の作成先の中で並べ直します(移動のとき、空になったフォルダは片付けます)。")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
         self.move = QRadioButton("移動する(元の場所からは無くなります)")
         self.copy = QRadioButton("コピーする(元の画像も残す)")
         self.copy.setChecked(True)

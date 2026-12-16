@@ -40,7 +40,8 @@ class GroupStore(QObject):
         self.groups: dict[str, str] = {}      # グループ名 -> 色
         self.assign: dict[str, str] = {}      # 正規化パス -> グループ名
         self.display: dict[str, str] = {}     # 正規化パス -> 実パス(表示・復元用)
-        self.meta: dict[str, dict] = {}       # グループ名 -> 表示設定(view/size/sort/collapsed/width)
+        self.meta: dict[str, dict] = {}       # グループ名 -> 表示設定(view/size/sort/collapsed/width/height/parent)
+        self.extra: dict = {}                 # 全体の設定(並べ方 layout、フォルダ作成の作成先 folder_base など)
         self.load()
 
     # --- 永続化
@@ -49,6 +50,7 @@ class GroupStore(QObject):
             data = json.loads(self.path.read_text(encoding="utf-8"))
             self.groups = dict(data.get("groups", {}))
             self.meta = {g: dict(m) for g, m in data.get("meta", {}).items() if g in self.groups}
+            self.extra = dict(data.get("extra", {}))
             for real, g in data.get("assign", {}).items():
                 if g in self.groups:
                     k = key_of(real)
@@ -59,7 +61,7 @@ class GroupStore(QObject):
 
     def save(self):
         try:
-            self.path.write_text(json.dumps({"groups": self.groups, "meta": self.meta,
+            self.path.write_text(json.dumps({"groups": self.groups, "meta": self.meta, "extra": self.extra,
                                              "assign": {self.display[k]: g for k, g in self.assign.items()}},
                                             ensure_ascii=False, indent=1), encoding="utf-8")
         except OSError:
@@ -82,6 +84,57 @@ class GroupStore(QObject):
 
     def color(self, group: str | None) -> str:
         return self.groups.get(group or "", "#888888")
+
+    # --- 親子(グループの中のグループ)
+    def parent_of(self, name: str) -> str | None:
+        p = self.meta.get(name, {}).get("parent")
+        return p if p in self.groups and p != name else None
+
+    def children(self, name: str | None) -> list[str]:
+        """直下の子(name=None なら一番上のグループ)。並びはグループの順。"""
+        return [n for n in self.groups if self.parent_of(n) == name]
+
+    def ancestors(self, name: str) -> list[str]:
+        """一番上 → 自分 の順の名前。"""
+        out, seen = [name], {name}
+        p = self.parent_of(name)
+        while p and p not in seen:
+            out.insert(0, p)
+            seen.add(p)
+            p = self.parent_of(p)
+        return out
+
+    def descendants(self, name: str) -> list[str]:
+        out = []
+        for c in self.children(name):
+            out.append(c)
+            out += self.descendants(c)
+        return out
+
+    def ordered(self) -> list[str]:
+        """親 → その子 … の順(木を上から読んだ順)。"""
+        out = []
+
+        def walk(parent):
+            for n in self.children(parent):
+                out.append(n)
+                walk(n)
+        walk(None)
+        out += [n for n in self.groups if n not in out]      # 念のため(壊れた親子)
+        return out
+
+    def set_parent(self, name: str, parent: str | None):
+        if name not in self.groups or parent == name or (parent and parent not in self.groups):
+            return
+        if parent and parent in self.descendants(name):
+            raise ValueError("自分の中のグループを親にはできません")
+        m = self.meta.setdefault(name, {})
+        if parent:
+            m["parent"] = parent
+        else:
+            m.pop("parent", None)
+        self.save()
+        self.layout_changed.emit()
 
     # --- 操作
     def _next_color(self) -> str:
@@ -137,10 +190,19 @@ class GroupStore(QObject):
         self.groups = {(new if k == old else k): v for k, v in self.groups.items()}
         if old in self.meta:
             self.meta[new] = self.meta.pop(old)
+        for m in self.meta.values():
+            if m.get("parent") == old:
+                m["parent"] = new
         self.assign = {k: (new if v == old else v) for k, v in self.assign.items()}
         self._commit()
 
     def delete_group(self, name: str):
+        up = self.parent_of(name)
+        for c in self.children(name):           # 子は一つ上へ(画像はそのまま)
+            if up:
+                self.meta[c]["parent"] = up
+            else:
+                self.meta[c].pop("parent", None)
         self.groups.pop(name, None)
         self.meta.pop(name, None)
         for k in [k for k, v in self.assign.items() if v == name]:
@@ -162,6 +224,24 @@ class GroupStore(QObject):
         if name not in self.groups or list(self.groups).index(name) == min(index, len(names)):
             return
         names.insert(max(0, min(index, len(names))), name)
+        self.groups = {n: self.groups[n] for n in names}
+        self.save()
+        self.layout_changed.emit()
+
+    def move_among_siblings(self, name: str, index: int):
+        """同じ親の中での順番を変える(ほかのグループの順は保つ)。"""
+        if name not in self.groups:
+            return
+        sib = self.children(self.parent_of(name))
+        rest = [n for n in sib if n != name]
+        index = max(0, min(index, len(rest)))
+        if sib.index(name) == index:
+            return
+        rest.insert(index, name)
+        slots = [i for i, n in enumerate(self.groups) if n in sib]
+        names = list(self.groups)
+        for i, n in zip(slots, rest):
+            names[i] = n
         self.groups = {n: self.groups[n] for n in names}
         self.save()
         self.layout_changed.emit()

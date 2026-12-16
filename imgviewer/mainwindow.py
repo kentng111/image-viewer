@@ -1352,13 +1352,20 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg, 5000)
 
     # ================================================================ グループ
-    def new_group(self) -> str | None:
-        name, ok = QInputDialog.getText(self, "新規グループ", "グループ名:", text=self.store.unique_name())
+    def new_group(self, parent: str | None = None) -> str | None:
+        parent = parent if isinstance(parent, str) and parent in self.store.groups else None
+        title = f"「{parent}」の中に子グループ" if parent else "新規グループ"
+        name, ok = QInputDialog.getText(self, title, "グループ名:", text=self.store.unique_name())
         name = name.strip()
         if not ok or not name:
             return None
+        if name in self.store.groups:
+            QMessageBox.warning(self, "作れません", "同じ名前のグループが既にあります")
+            return None
         sel = self.selected_paths()
         self.store.ensure(name)
+        if parent:
+            self.store.set_parent(name, parent)
         if sel and QMessageBox.question(self, "グループに追加",
                                         f"選択中の {len(sel)} 枚を「{name}」に追加しますか?"
                                         ) == QMessageBox.StandardButton.Yes:
@@ -1426,6 +1433,12 @@ class MainWindow(QMainWindow):
         if c.isValid():
             self.store.set_color(name, c.name())
 
+    def set_group_parent(self, name: str, parent: str | None):
+        try:
+            self.store.set_parent(name, parent)
+        except ValueError as e:
+            QMessageBox.warning(self, "変更できません", str(e))
+
     def clear_group(self, name: str):
         self.store.set(self.store.members(name), None)
 
@@ -1433,8 +1446,10 @@ class MainWindow(QMainWindow):
         """グループをすぐ閉じる(画像ファイルは残る)。「閉じたグループを戻す」で復元できる。"""
         if name not in self.store.groups:
             return
-        self.closed_groups.append([self.store.snapshot(name)])
-        self.store.delete_group(name)
+        names = [name] + self.store.descendants(name)        # 子グループもいっしょに閉じる
+        self.closed_groups.append([self.store.snapshot(n) for n in names])
+        for n in reversed(names):
+            self.store.delete_group(n)
         self.statusBar().showMessage(f"グループ「{name}」を閉じました(画像ファイルは残っています)。"
                                      "「閉じたグループを戻す」で復元できます", 8000)
         if self.board:
@@ -1503,31 +1518,66 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         self.statusBar().showMessage(f"{len(targets)} 枚を {len(by)} グループに分けました", 6000)
 
+    def _default_folder_base(self, groups: list[str]) -> Path:
+        """作成先の初期値。前回の作成先の中に画像がそろっていれば(= 一度フォルダを作った後)そこを使う。
+        こうしないと、作ったフォルダを開いた状態で作り直したときにフォルダの中にフォルダができてしまう。"""
+        st = self.store
+        last = st.extra.get("folder_base")
+        if last and Path(last).is_dir():
+            lk = os.path.normcase(os.path.abspath(last))
+            files = [p for g in groups for p in st.members(g)]
+
+            def inside(p: Path) -> bool:
+                try:
+                    return os.path.commonpath([lk, os.path.normcase(os.path.abspath(str(p)))]) == lk
+                except ValueError:
+                    return False
+            if files and all(inside(p.parent) for p in files):
+                return Path(last)
+            if self.strip.folder and inside(self.strip.folder):
+                return Path(last)
+        return self.strip.folder or Path.home()
+
     def create_folders(self, only_group: str | None = None):
-        counts = {g: self.store.count(g) for g in self.store.groups if only_group in (None, g)}
-        counts = {g: n for g, n in counts.items() if n}
+        st = self.store
+        names = [g for g in st.ordered()
+                 if only_group is None or g == only_group or g in st.descendants(only_group)]
+        counts = {g: st.count(g) for g in names}
+        keep = {g for g, n in counts.items() if n}
+        for g in list(keep):                               # 中身のある子の親も表に出す(親のフォルダを作るため)
+            keep |= set(st.ancestors(g)) & set(names)
+        counts = {g: counts[g] for g in names if g in keep}
         if not counts:
             QMessageBox.information(self, "グループがありません",
                                     "画像が入っているグループがありません。\n先にグループへ画像を追加してください。")
             return
-        base = self.strip.folder or Path.home()
-        dlg = GroupFolderDialog(counts, base, self)
+        base = self._default_folder_base(list(counts))
+        depth = {g: len(st.ancestors(g)) - 1 for g in counts}
+        dlg = GroupFolderDialog(counts, base, self, depth=depth)
         if dlg.exec() != GroupFolderDialog.DialogCode.Accepted:
             return
         base, spec, move = dlg.result_spec()
-        done, errors = 0, []
-        for group, fname in spec:
-            fname = _sanitize(fname)
+        fnames = {g: _sanitize(fn) for g, fn in spec}
+        done, errors, left = 0, [], set()
+        made = set(st.extra.get("made_dirs", []))
+        for group, fname in fnames.items():
             if not fname:
                 errors.append(f"{group}: フォルダ名が空です")
                 continue
-            dest_dir = base / fname
+            parts = [fnames[a] for a in st.ancestors(group) if fnames.get(a)]   # 子は親フォルダの中に
+            dest_dir = base.joinpath(*parts)
             try:
                 dest_dir.mkdir(parents=True, exist_ok=True)
             except OSError as e:
                 errors.append(f"{group}: {e}")
                 continue
-            for src in self.store.members(group):
+            d = dest_dir
+            while d != base and base in d.parents:
+                made.add(str(d))
+                d = d.parent
+            for src in st.members(group):
+                if move and os.path.normcase(str(src.parent)) == os.path.normcase(str(dest_dir)):
+                    continue                                  # もう正しい場所にある
                 dst = dest_dir / src.name
                 i = 1
                 while dst.exists():
@@ -1536,19 +1586,35 @@ class MainWindow(QMainWindow):
                 try:
                     if move:
                         shutil.move(str(src), str(dst))
-                        self.store.rename_file(src, dst)   # 移動後もグループ所属を保つ
+                        st.rename_file(src, dst)   # 移動後もグループ所属を保つ
                         self.labels.rename_file(src, dst)
                         self.thumbs.move(src, dst)
+                        left.add(src.parent)
                     else:
                         shutil.copy2(src, dst)
                     done += 1
                 except OSError as e:
                     errors.append(f"{src.name}: {e}")
-        self.store.save()
+        # 前に作って空になったフォルダを片付ける(このアプリが作った空のフォルダだけ)
+        removed = 0
+        for d in sorted(left, key=lambda p: -len(p.parts)):
+            while str(d) in made and base in d.parents:
+                try:
+                    d.rmdir()
+                except OSError:
+                    break
+                made.discard(str(d))
+                removed += 1
+                d = d.parent
+        st.extra["folder_base"] = str(base)
+        st.extra["made_dirs"] = sorted(m for m in made if Path(m).is_dir())
+        st.save()
         self.labels.save()
-        self.store.changed.emit()
+        st.changed.emit()
         self.refresh_all(select=[])
         msg = f"{done} 枚を{'移動' if move else 'コピー'}しました。"
+        if removed:
+            msg += f"\n空になったフォルダ {removed} 個を片付けました。"
         if errors:
             msg += f"\n\nエラー {len(errors)} 件:\n" + "\n".join(errors[:8])
         (QMessageBox.warning if errors else QMessageBox.information)(self, "フォルダ作成", msg)
@@ -1569,7 +1635,7 @@ class MainWindow(QMainWindow):
         sel = formats.images_only(self.selected_paths())
         folder = formats.images_only(self.strip.shown)
         ftitle = self.strip.folder.name if self.strip.folder else "フォルダ"
-        groups = [(g, self.store.color(g), formats.images_only(self._group_order(g))) for g in self.store.groups]
+        groups = [(g, self.store.color(g), formats.images_only(self._group_order(g))) for g in self.store.ordered()]
         groups = [t for t in groups if t[2]]
         if not (sel or folder or groups):
             QMessageBox.information(self, "PDF に書き出し", "書き出す画像がありません。フォルダを開くか画像を選択してください。")

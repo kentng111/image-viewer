@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDoubleSpinBox, QFileDialog, QFontComboBox, QFormLayout, QFrame, QGridLayout,
                                QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QProgressDialog, QPushButton, QRadioButton,
@@ -239,6 +239,9 @@ class PdfExportDialog(QDialog):
         self.r_groups.setEnabled(bool(self.src_groups))
         self.group_list = QListWidget()
         self.group_list.setMaximumHeight(170)
+        self.group_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.group_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.group_list.setToolTip("ドラッグ(または右の ↑ ↓)で書き出す順番を変えられます")
         for name, color, paths in self.src_groups:
             pm = QPixmap(12, 12)
             pm.fill(QColor(color or "#888888"))
@@ -257,6 +260,15 @@ class PdfExportDialog(QDialog):
         row.addWidget(b_all)
         row.addWidget(b_none)
         row.addStretch(1)
+        from .icons import themed
+        self.b_g_up = QPushButton()
+        self.b_g_down = QPushButton()
+        for b, ic, tip, d in ((self.b_g_up, "up", "選んだグループを前へ", -1), (self.b_g_down, "down", "選んだグループを後ろへ", 1)):
+            themed(b, ic, "text", 15)
+            b.setToolTip(tip)
+            b.setAutoDefault(False)
+            b.clicked.connect(lambda _c=False, d=d: self._move_group(d))
+            row.addWidget(b)
         gl.addLayout(row)
         start = {"selection": self.r_sel, "folder": self.r_folder, "groups": self.r_groups}.get(scope)
         if not (start and start.isEnabled()):
@@ -763,6 +775,8 @@ class PdfExportDialog(QDialog):
         for w in (self.heading_box, self.caption_box, self.cover_box, self.toc_box, self.compare_box):
             w.toggled.connect(sched)
         self.group_list.itemChanged.connect(sched)
+        self.group_list.model().rowsMoved.connect(lambda *_: sched())
+        self._schedule_preview = sched
         self.group_list.itemChanged.connect(lambda *_: self.r_groups.setChecked(True))
         self.grid_preset.activated.connect(self._grid_preset)
         self.caption_preset.activated.connect(self._caption_preset)
@@ -785,6 +799,17 @@ class PdfExportDialog(QDialog):
             self.caption_box.setChecked(True)
         self.caption_preset.setCurrentIndex(0)
 
+    def _move_group(self, d: int):
+        L = self.group_list
+        r = L.currentRow()
+        if r < 0 or not (0 <= r + d < L.count()):
+            return
+        it = L.takeItem(r)
+        L.insertItem(r + d, it)
+        L.setCurrentRow(r + d)
+        self.r_groups.setChecked(True)
+        self._schedule_preview() if hasattr(self, "_schedule_preview") else None
+
     def _check_all(self, on: bool):
         st = Qt.CheckState.Checked if on else Qt.CheckState.Unchecked
         for i in range(self.group_list.count()):
@@ -804,12 +829,15 @@ class PdfExportDialog(QDialog):
             return [Section(self.src_sel_title, list(self.src_sel), group_of=self.group_of)]
         if self.r_folder.isChecked():
             return [Section(self.src_folder_title, list(self.src_folder), group_of=self.group_of)]
-        on = set()
-        for i in range(self.group_list.count()):
+        src = {n: (c, p) for n, c, p in self.src_groups}
+        out = []
+        for i in range(self.group_list.count()):          # 一覧に並んでいる順(ドラッグで変えられる)
             it = self.group_list.item(i)
-            if it.checkState() == Qt.CheckState.Checked:
-                on.add(it.data(Qt.ItemDataRole.UserRole))
-        return [Section(n, list(p), group=n, color=c) for n, c, p in self.src_groups if n in on]
+            n = it.data(Qt.ItemDataRole.UserRole)
+            if it.checkState() == Qt.CheckState.Checked and n in src:
+                c, p = src[n]
+                out.append(Section(n, list(p), group=n, color=c))
+        return out
 
     def loaders(self, o: PdfOptions):
         """(画像の読み込み関数, 比較用「編集前」の読み込み関数 or None)。"""

@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdi
                                QVBoxLayout, QWidget)
 
 from . import formats
+from .helpmark import help_label, with_help
+from .helptexts import SEARCH
 from .icons import themed
 from .labels import COLOR_HEX, COLORS
 
@@ -120,7 +122,7 @@ class SearchDialog(QDialog):
         sr = QHBoxLayout()
         sr.addWidget(self.scope)
         sr.addWidget(self.where, 1)
-        form.addRow("範囲", sr)
+        form.addRow(help_label("範囲", SEARCH["scope"]), sr)
         self.text = QLineEdit()
         self.text.setPlaceholderText("名前の一部(空 = すべて)")
         self.text.setClearButtonEnabled(True)
@@ -129,7 +131,7 @@ class SearchDialog(QDialog):
         self.rating = QComboBox()
         for n, t in ((0, "指定なし"), (1, "★1 以上"), (2, "★2 以上"), (3, "★3 以上"), (4, "★4 以上"), (5, "★5")):
             self.rating.addItem(t, n)
-        form.addRow("評価", self.rating)
+        form.addRow(help_label("評価", SEARCH["rating"]), self.rating)
         cr = QHBoxLayout()
         self.color_boxes: dict[str, QCheckBox] = {}
         for key, name, col in COLORS + (("none", "色なし", ""),):
@@ -141,14 +143,14 @@ class SearchDialog(QDialog):
             self.color_boxes[key] = cb
             cr.addWidget(cb)
         cr.addStretch(1)
-        form.addRow("色タグ(どれか)", cr)
+        form.addRow(help_label("色タグ(どれか)", SEARCH["colors"]), cr)
         self.group = QComboBox()
         self.group.addItem("指定なし", None)
         self.group.addItem("どれかのグループに入っている", "*")
         store = getattr(window, "store", None)
         for g in (store.groups if store else {}):
             self.group.addItem(f"グループ: {g}", g)
-        form.addRow("グループ", self.group)
+        form.addRow(help_label("グループ", SEARCH["group"]), self.group)
         dr = QHBoxLayout()
         self.use_date = QCheckBox("撮影日で絞る")
         self.d_from = QDateEdit(QDate.currentDate().addYears(-1))
@@ -163,7 +165,7 @@ class SearchDialog(QDialog):
         dr.addWidget(QLabel("〜"))
         dr.addWidget(self.d_to)
         dr.addStretch(1)
-        form.addRow("撮影日", dr)
+        form.addRow(help_label("撮影日", SEARCH["date"]), dr)
 
         btns = QHBoxLayout()
         self.b_find = QPushButton("探す")

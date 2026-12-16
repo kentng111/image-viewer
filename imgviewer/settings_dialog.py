@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDia
                                QPushButton, QRadioButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout,
                                QWidget)
 
+from .helpmark import HelpMark, help_label, with_help
+from .helptexts import SETTINGS
 from .theme import ACCENTS, DEFAULT_TOOLBAR, Prefs
 
 STYLES = (("アイコンのみ", "icon"), ("テキストのみ", "text"), ("アイコン + テキスト(横)", "icon_text_side"),
@@ -50,7 +52,7 @@ class ToolbarEditor(QWidget):
         l1, l2 = QVBoxLayout(), QVBoxLayout()
         l1.addWidget(QLabel("使えるボタン"))
         l1.addWidget(self.avail)
-        l2.addWidget(QLabel("ツールバー(上から順 = 左から順)"))
+        l2.addWidget(help_label("ツールバー(上から順 = 左から順)", SETTINGS["toolbar"]))
         l2.addWidget(self.cur)
         lay.addLayout(l1, 1)
         lay.addLayout(mid)
@@ -153,6 +155,8 @@ class SettingsDialog(QDialog):
             r.setChecked(self.prefs.theme == v)
             self.r_theme[v] = r
             gl.addWidget(r)
+        gl.addWidget(HelpMark(SETTINGS["theme"]))
+        gl.addStretch(1)
         lay.addWidget(g)
 
         g2 = QGroupBox("アクセントカラー")
@@ -169,6 +173,7 @@ class SettingsDialog(QDialog):
         bc = QPushButton("その他…")
         bc.clicked.connect(self._custom_accent)
         gl2.addWidget(bc)
+        gl2.addWidget(HelpMark(SETTINGS["accent"]))
         gl2.addStretch(1)
         lay.addWidget(g2)
         self._paint_swatches()
@@ -179,7 +184,7 @@ class SettingsDialog(QDialog):
         self.font_size.setRange(8, 16)
         self.font_size.setValue(self.prefs.font_size)
         self.font_size.setSuffix(" pt")
-        f3.addRow("UI の文字サイズ", self.font_size)
+        f3.addRow(help_label("UI の文字サイズ", SETTINGS["font_size"]), self.font_size)
         lay.addWidget(g3)
         lay.addStretch(1)
         return w
@@ -217,7 +222,7 @@ class SettingsDialog(QDialog):
         self.tb_lock.setChecked(self.prefs.toolbar_locked)
         f.addRow("ボタンの表示", self.tb_style)
         f.addRow("アイコンの大きさ", self.icon_size)
-        f.addRow("", self.tb_lock)
+        f.addRow("", with_help(self.tb_lock, SETTINGS["tb_lock"]))
         lay.addWidget(g)
 
         g2 = QGroupBox("サムネイル一覧")
@@ -230,13 +235,13 @@ class SettingsDialog(QDialog):
         r = QHBoxLayout()
         r.addWidget(self.thumb, 1)
         r.addWidget(self.lbl_thumb)
-        f2.addRow("新しいパネルの大きさ", r)
+        f2.addRow(help_label("新しいパネルの大きさ", SETTINGS["thumb"]), r)
         self.show_names = QCheckBox("ファイル名を表示")
         self.show_names.setChecked(self.prefs.show_names)
         self.show_tags = QCheckBox("フォルダ一覧でグループ名タグ・色枠を表示")
         self.show_tags.setChecked(self.prefs.show_tags)
         f2.addRow("", self.show_names)
-        f2.addRow("", self.show_tags)
+        f2.addRow("", with_help(self.show_tags, SETTINGS["show_tags"]))
         lay.addWidget(g2)
 
         g3 = QGroupBox("動作")
@@ -245,7 +250,7 @@ class SettingsDialog(QDialog):
         self.restore.setChecked(self.prefs.restore_panes)
         self.confirm_del = QCheckBox("削除(ごみ箱へ移動)の前に確認する")
         self.confirm_del.setChecked(self.prefs.confirm_delete)
-        f3.addWidget(self.restore)
+        f3.addLayout(with_help(self.restore, SETTINGS["restore"]))
         f3.addWidget(self.confirm_del)
         lay.addWidget(g3)
         lay.addStretch(1)
@@ -282,6 +287,7 @@ class SettingsDialog(QDialog):
         self.b_shell_unreg.clicked.connect(self._shell_unregister)
         row.addWidget(self.b_shell_reg)
         row.addWidget(self.b_shell_unreg)
+        row.addWidget(HelpMark(SETTINGS["shell"]))
         row.addStretch(1)
         gl.addLayout(row)
         lay.addWidget(g)
@@ -292,7 +298,7 @@ class SettingsDialog(QDialog):
         self.single.setChecked(single_instance.enabled(self.qsettings))
         self.single.toggled.connect(
             lambda on: self.qsettings.setValue("single_instance", "true" if on else "false"))
-        gl2.addWidget(self.single)
+        gl2.addLayout(with_help(self.single, SETTINGS["single"]))
         n2 = QLabel("次に起動したときから効きます。")
         n2.setObjectName("muted")
         gl2.addWidget(n2)

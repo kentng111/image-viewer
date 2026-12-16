@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdi
                                QProgressBar, QPushButton, QVBoxLayout)
 
 from . import DEFAULT_REPO, __version__, updater
+from .helpmark import help_label, with_help
+from .helptexts import UPDATE
 
 
 def get_repo(settings) -> str:
@@ -66,7 +68,7 @@ class UpdateDialog(QDialog):
         v = QVBoxLayout(self)
         v.addWidget(QLabel(f"いまのバージョン: {__version__}"))
         row = QHBoxLayout()
-        row.addWidget(QLabel("GitHub のリポジトリ:"))
+        row.addWidget(help_label("GitHub のリポジトリ:", UPDATE["repo"]))
         self.repo = QLineEdit(get_repo(settings))
         self.repo.setPlaceholderText("ユーザー名/リポジトリ名(例: " + DEFAULT_REPO + ")")
         row.addWidget(self.repo, 1)
@@ -77,7 +79,7 @@ class UpdateDialog(QDialog):
         self.auto = QCheckBox("起動時に新しいバージョンがあるか確認する")
         self.auto.setChecked(auto_enabled(settings))
         self.auto.toggled.connect(lambda on: settings.setValue("update_auto", "true" if on else "false"))
-        v.addWidget(self.auto)
+        v.addLayout(with_help(self.auto, UPDATE["auto"]))
         self.state = QLabel("")
         self.state.setWordWrap(True)
         v.addWidget(self.state)

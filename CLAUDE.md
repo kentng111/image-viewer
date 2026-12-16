@@ -16,7 +16,7 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 | `xmp.py` / `photoextras.py` | 評価・色タグの XMP(JPEG の APP1 だけ書き換え、ほかは .xmp。オレンジ⇔Yellow)/ GPS・地図の URL・色の分布 |
 | `sidebyside.py` / `cull.py` | 並べて比べる(ズームは「全体表示に対する倍率」と「画像に対する中心の割合」で連動)/ ふるい分け |
 | `shotinfo.py` / `editpresets.py` | 撮影日・カメラ(EXIF、更新時刻ごとにキャッシュ)/ 一括編集の設定(見た目・メタ・保存方法。古い形式も読む) |
-| `helpmark.py` | ヘルプマーク(丸に ?。ホバーで即説明)。`help_label(項目名, 説明)` / `with_help(部品, 説明)`。編集の説明文は `dialogs.HELP` |
+| `helpmark.py` / `helptexts.py` | ヘルプマーク(丸に ?。ホバーで即説明)。`help_label(項目名, 説明)` / `with_help(部品, 説明)`(レイアウトを返す。部品を移さないので丸いボタンの連動が切れない)/ 説明文は画面ごとの辞書 |
 | `geometry.py` | ゆがみ補正(角度・縦横のあおり・レンズ)。逆写像をまとめて MESH 変形 1 回。`crop_scale` で角を切る拡大率 |
 | `slideshow.py` | スライドショー(全画面。間隔は設定 `slideshow_interval`) |
 | `dupfind.py` / `dupdialog.py` | 同じ画像(SHA-1)・似た画像(dHash 64 ビット)を探す計算 / その画面(別スレッドで探す。ごみ箱へは `MainWindow.trash_files`) |
@@ -49,7 +49,8 @@ Image Viewer: 画像の閲覧・グループ分け・一括リネーム・一括
 - テストは本物の保存場所に書かない(`IMGVIEWER_DATA` でグループ・ラベルの保存先を一時フォルダに)。本物のごみ箱にも入れない(`QFile.moveToTrash` を差し替える)。
 - 別ウィンドウの画面(比べる・ふるい分け)は、開いたら `activateWindow()`。offscreen のテストでも使用中にしないと、メイン画面のキー(1〜5 など)が先に反応する。
 - offscreen ではクリップボードにデータを残したまま終わると落ちる(本物の画面では落ちない)→ テストの最後に `clipboard().clear()`。
-- 分かりにくい設定項目には `help_label` / `with_help` でヘルプマークを付ける(説明は短く、操作の向き(＋/−)まで書く)。
+- 分かりにくい設定項目には `help_label` / `with_help` でヘルプマークを付け、説明文は `helptexts.py` に書く(短く、＋/− やオン/オフでどうなるかまで)。
+  説明はコードの動きと合わせる(書く前に実装を確かめる)。`tests/test_help.py` が使われていない説明を見つける。
 - ダイアログのアイコン付きボタンは `setAutoDefault(False)`(フォーカスで青い主ボタンにならないように)。
 - テストは画面を出さない(`QT_QPA_PLATFORM=offscreen`)。テスト中は起動時の更新確認をしない(`IMGVIEWER_INI` があれば止める)。
 - exe を作り直す前に ImageViewer.exe が起動していないか確認する。
@@ -68,6 +69,7 @@ python tests/test_windows.py   # 右クリック登録(テスト用の場所)・
 python tests/test_labels.py    # 色タグ・評価・絞り込み
 python tests/test_stage4.py    # スライドショー・似た画像探し・フォルダの自動更新
 python tests/test_v060.py      # 比べる・ふるい分け・撮影日・クリップボード・設定の一括編集・ほかのアプリで開く
-python tests/test_v090.py      # ゆがみ補正(計算・編集パネルのタブ・プリセット)・ヘルプマーク
+python tests/test_v090.py      # ゆがみ補正(計算・編集パネルのタブ・プリセット)
+python tests/test_help.py      # ヘルプマーク(全画面の数・説明・ホバー・無効な枠の中)
 python tests/test_v070.py      # 外へのドラッグ・地図・色の分布・XMP・検索・動画と GIF(動画は tests/avi_writer.py で作る)
 ```

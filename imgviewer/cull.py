@@ -13,6 +13,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout)
 
+from .helpmark import HelpMark
+from .helptexts import CULL
 from .icons import themed
 from .qtutil import load_qimage
 from .viewer import ImageView
@@ -78,6 +80,7 @@ class CullDialog(QDialog):
         for b in (self.b_keep, self.b_reject, self.b_clear):
             row2.addWidget(b)
         row2.addWidget(self.auto)
+        row2.addWidget(HelpMark(CULL["auto"]))
         row2.addStretch(1)
         hint = QLabel("P/↑ 残す   X/↓ 不要   U 外す   ←→ 前後   1〜5 星   Esc 終わる")
         hint.setObjectName("muted")

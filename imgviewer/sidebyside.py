@@ -12,6 +12,8 @@ from PySide6.QtGui import QKeyEvent, QPixmap, QTransform
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
                                QGridLayout, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
+from .helpmark import HelpMark
+from .helptexts import COMPARE
 from .icons import themed
 from .qtutil import load_qimage
 
@@ -194,6 +196,7 @@ class CompareDialog(QDialog):
         self.hint = QLabel("クリックで選ぶ → 1〜5 で星    ホイール ズーム    ドラッグ 移動    Esc 閉じる")
         self.hint.setObjectName("muted")
         top.addWidget(self.sync)
+        top.addWidget(HelpMark(COMPARE["sync"]))
         top.addWidget(b_fit)
         top.addWidget(b_in)
         top.addStretch(1)

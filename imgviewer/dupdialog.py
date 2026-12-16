@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QVBoxLayout, QWidget)
 
 from . import dupfind
+from .helpmark import HelpMark
+from .helptexts import DUP
 from .icons import themed
 from .qtutil import ScaledLabel, load_qimage
 
@@ -93,8 +95,11 @@ class DuplicateDialog(QDialog):
         top.addWidget(QLabel("対象:"))
         top.addWidget(self.where, 1)
         top.addWidget(self.sub)
+        top.addWidget(HelpMark(DUP["sub"]))
+        top.addSpacing(10)
         top.addWidget(QLabel("似ている度合い:"))
         top.addWidget(self.level)
+        top.addWidget(HelpMark(DUP["level"]))
         top.addWidget(self.b_find)
         top.addWidget(self.b_stop)
 
